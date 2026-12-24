@@ -11,7 +11,7 @@ import pypdfium2
 from score import segments
 
 
-def make_controls(reference, pdf, output, with_potrace):
+def make_controls(reference, pdf, output, with_potrace, raster_dpi=()):
     if output.exists():
         raise FileExistsError('Use a new control directory')
     ref=ezdxf.readfile(reference)
@@ -38,6 +38,12 @@ def make_controls(reference, pdf, output, with_potrace):
         b=a+rng.uniform(-650,650,2)
         random_doc.modelspace().add_line(a,b)
     random_doc.saveas(output/'random.dxf')
+    # Synthetic raster inputs: the same sheet rendered at fixed resolutions, with the resolution in the PNG tag,
+    # so that the converter processes each at that dpi (used by the Windows/macOS parity check).
+    for dpi in raster_dpi:
+        doc=pypdfium2.PdfDocument(Path(pdf).read_bytes())
+        doc[0].render(scale=dpi/72,grayscale=True).to_pil().convert('L').save(output/f'raster-{dpi}.png',dpi=(dpi,dpi))
+        doc.close()
     if with_potrace:
         bitmap=output/'threshold.pbm'
         im.point(lambda x:255 if x>=145 else 0,mode='1').save(bitmap)
@@ -51,5 +57,6 @@ if __name__=='__main__':
     parser.add_argument('pdf',type=Path)
     parser.add_argument('output',type=Path)
     parser.add_argument('--potrace',action='store_true',help='Also run the external Potrace DXF baseline')
+    parser.add_argument('--raster-dpi',type=int,nargs='*',default=[],help='Also write raster-<dpi>.png renderings of the PDF')
     args=parser.parse_args()
-    make_controls(args.reference,args.pdf,args.output,args.potrace)
+    make_controls(args.reference,args.pdf,args.output,args.potrace,args.raster_dpi)

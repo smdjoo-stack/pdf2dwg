@@ -4,3 +4,5 @@
 *.lsp text eol=lf
 *.pdf binary
 *.dxf binary
+*.md text eol=lf
+LICENSE text eol=lf

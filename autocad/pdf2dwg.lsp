@@ -12,10 +12,10 @@
 
 (vl-load-com)
 
-;; Korean AutoCAD font template (romans.shx + whgtxt.shx): OFF by default.
-;; Turn it on with (setq pdf2dwg:korean-template T) before PDF2DWG; off again with (setq pdf2dwg:korean-template nil).
+;; Korean text style template (malgun.ttf on the Standard and PDF_OCR styles): ON by default here, because this
+;; command runs inside AutoCAD. Off with (setq pdf2dwg:korean-template nil) before PDF2DWG.
 ;; Set only when not already set, so a value from acaddoc.lsp or the command line survives reloading this file.
-(if (not (boundp 'pdf2dwg:korean-template)) (setq pdf2dwg:korean-template nil))
+(if (not (boundp 'pdf2dwg:korean-template)) (setq pdf2dwg:korean-template T))
 ;; Extra converter options, for example "--paper-scale 100" or "--pdf-backend pymupdf" (optional back end).
 (setq pdf2dwg:extra-args "")
 ;; Longest wait in half-second steps (1200 = 10 minutes).
@@ -55,7 +55,7 @@
      (vl-mkdir out)
      ;; cmd /c "<command line>": cmd strips the outer pair of quotes, the inner quotes protect spaces.
      (setq cmdline (strcat "/c \"" (pdf2dwg:q bat) " " (pdf2dwg:q src) " --out-dir " (pdf2dwg:q out)
-                           " --done-file " (pdf2dwg:q done)
+                           " --done-file " (pdf2dwg:q done) " --allow-unverified-scale"
                            (if pdf2dwg:korean-template " --template korean-autocad" "")
                            " " pdf2dwg:extra-args
                            " > " (pdf2dwg:q log) " 2>&1\""))
@@ -77,6 +77,12 @@
             (alert (strcat "PDF2DWG timed out. The conversion may still be running.\nLog: " log)))
            ((and (= code "0") (findfile dwg)) (pdf2dwg:open dwg))
            ((and (= code "0") (findfile dxf)) (pdf2dwg:open dxf))
+           ;; 4 = the scale could not be measured: the drawing was written at an assumed 1:100 sheet scale.
+           ((and (= code "4") (or (findfile dwg) (findfile dxf)))
+            (pdf2dwg:open (if (findfile dwg) dwg dxf))
+            (alert (strcat "The SCALE of this drawing was NOT measured (OCR found no usable dimension).\n"
+                           "In the opened drawing type PDF2DWGSCALE, pick two points whose real distance you know\n"
+                           "(for example the ends of a dimension line) and type that distance in mm.\nLog: " log)))
            ((findfile dxf)
             (alert (strcat "No DWG was written (exit " code "); opening the DXF.\nLog: " log))
             (pdf2dwg:open dxf))
@@ -91,5 +97,27 @@
   (princ)
 )
 
-(princ "\nPDF2DWG loaded. Type PDF2DWG to convert a PDF or image plan.")
+;; PDF2DWGSCALE: scale everything in model space so that two picked points are the typed distance apart.
+;; Used after a conversion whose scale could not be measured (exit 4). UNTESTED in AutoCAD.
+(defun c:PDF2DWGSCALE (/ p1 p2 len known ss old-echo)
+  (setq p1 (getpoint "\nPDF2DWGSCALE - first point of a known distance: "))
+  (if p1 (setq p2 (getpoint p1 "\nSecond point: ")))
+  (if p2 (setq len (distance p1 p2)))
+  (cond
+    ((or (null len) (< len 1e-9)) (princ "\nPDF2DWGSCALE cancelled."))
+    ((not (setq known (getreal (strcat "\nReal distance between the points in mm (now " (rtos len 2 1) "): "))))
+     (princ "\nPDF2DWGSCALE cancelled."))
+    ((<= known 0) (princ "\nThe distance must be positive."))
+    ((not (setq ss (ssget "_X" (list (cons 410 "Model"))))) (princ "\nModel space is empty."))
+    (T
+     (setq old-echo (getvar "CMDECHO"))
+     (setvar "CMDECHO" 0)
+     (command "_.SCALE" ss "" p1 (/ known len))
+     (setvar "CMDECHO" old-echo)
+     (command "_.ZOOM" "_E")
+     (princ (strcat "\nScaled by " (rtos (/ known len) 2 6) " about the first point."))))
+  (princ)
+)
+
+(princ "\nPDF2DWG loaded. Type PDF2DWG to convert a PDF or image plan (PDF2DWGSCALE fixes an unmeasured scale).")
 (princ)

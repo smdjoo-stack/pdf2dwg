@@ -1,11 +1,12 @@
 name: windows-and-macos
 
-# Install, convert the synthetic demo (raster and vector, both PDF back ends) and run the bench.
-# The default install (pdfium back end, no AGPL package) is tested first; the optional PyMuPDF back end
-# (AGPL-3.0) is then added with install.bat -WithPyMuPDF / --setup --with-pymupdf and tested as well.
-# The workflow stores nothing private. ODA File Converter is NOT installed by default: its download is a licence-bound
-# freeware installer, so the default run tests DXF output and records "DWG writer not available in CI".
-# Set try_oda=true when starting the workflow by hand only if you accept ODA's terms for CI use.
+# Windows/macOS parity: both jobs install the package the way a user does (install.bat with the pinned Tesseract
+# on Windows; Homebrew Tesseract + --setup on macOS), convert the same inputs (synthetic demo raster, the vector
+# demo and the demo sheet rendered at 124, 248 and 372 dpi), score them against demo/reference.dxf and upload a
+# summary. The "parity" job compares the two summaries with the tolerances written in bench/parity.py and fails
+# when any case differs by more. The workflow stores nothing private; no third-party drawing is used.
+# ODA File Converter is NOT installed by default (licence-bound freeware); set try_oda=true by hand only if you
+# accept ODA's terms for CI use. AutoCAD cannot run on GitHub runners, so AutoCAD is never tested here.
 
 on:
   push:
@@ -20,9 +21,35 @@ permissions:
   contents: read
 
 jobs:
+  # The parity inputs are made once, here, and handed to both platforms: rendering the vector demo on each
+  # platform would differ already (PDFium draws the PDF's Helvetica with each system's substitute font).
+  inputs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Runtime and parity inputs
+        run: |
+          set -e
+          python scripts/pdf2dwg.py --setup
+          PY="$HOME/.cache/pdf2dwg/venv/bin/python"
+          GEN="$RUNNER_TEMP/gen"
+          "$PY" demo/generate.py "$GEN/demo" --vector-pdf "$GEN/plan-vector.pdf"
+          (cd bench && "$PY" make_controls.py ../demo/reference.dxf "$GEN/plan-vector.pdf" "$GEN/controls" --raster-dpi 124 248 372)
+          mkdir -p "$RUNNER_TEMP/inputs"
+          cp "$GEN/plan-vector.pdf" "$GEN"/controls/raster-*.png "$RUNNER_TEMP/inputs/"
+          (cd "$RUNNER_TEMP/inputs" && sha256sum * | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parity-inputs
+          path: ${{ runner.temp }}/inputs
+
   windows:
+    needs: inputs
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PDF2DWG_NO_PAUSE: '1'
     steps:
@@ -32,11 +59,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Tesseract OCR (Chocolatey)
+      - name: No Tesseract before install (the installer must bring its own pinned copy)
         shell: pwsh
         run: |
-          choco install tesseract -y --no-progress
-          Test-Path "$env:ProgramFiles\Tesseract-OCR\tesseract.exe"
+          Get-Command tesseract -ErrorAction SilentlyContinue | Format-List
+          "Program Files copy present: $(Test-Path "$env:ProgramFiles\Tesseract-OCR\tesseract.exe")"
 
       - name: Optional - ODA File Converter (winget)
         if: ${{ inputs.try_oda == true }}
@@ -44,9 +71,17 @@ jobs:
         shell: pwsh
         run: winget install --id ODA.ODAFileConverter --silent --accept-package-agreements --accept-source-agreements
 
-      - name: install.bat (runs install.ps1 under Windows PowerShell 5.1; default install, no PyMuPDF)
+      - name: install.bat (Windows PowerShell 5.1; default install, pinned Tesseract, no PyMuPDF)
         shell: cmd
         run: install.bat
+
+      - name: Pinned Tesseract is the one the converter uses
+        shell: pwsh
+        run: |
+          $t = Join-Path $env:LOCALAPPDATA 'pdf2dwg\tesseract\tesseract.exe'
+          if (-not (Test-Path $t)) { throw "pinned Tesseract missing: $t" }
+          & $t --version
+          $global:LASTEXITCODE = 0
 
       - name: Default install has no PyMuPDF; --pdf-backend pymupdf is refused with exit 2
         shell: pwsh
@@ -58,81 +93,123 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw "expected exit 2, got $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
 
-      - name: Optional back end - install.bat -WithPyMuPDF
-        shell: cmd
-        run: install.bat -WithPyMuPDF
+      - name: Optional back end - install.bat -WithPyMuPDF, then convert with it
+        shell: pwsh
+        run: |
+          cmd /c install.bat -WithPyMuPDF
+          if ($LASTEXITCODE -ne 0) { throw "install -WithPyMuPDF exit $LASTEXITCODE" }
+          & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $env:RUNNER_TEMP 'pymupdf') --pdf-backend pymupdf
+          if ($LASTEXITCODE -ne 0) { throw "pymupdf convert exit $LASTEXITCODE" }
 
-      - name: Convert demo (Korean folder name with spaces, both PDF back ends)
+      - name: pdf2dwg.bat into a Korean folder name with spaces; scale stop (exit 4) without OCR
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'out 한글 폴더'
-          foreach ($b in 'pymupdf', 'pdfium') {
-            & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $out $b) --pdf-backend $b
-            if ($LASTEXITCODE -ne 0) { throw "convert $b exit $LASTEXITCODE" }
-          }
-          # --check exits 1 when no DWG writer is installed (the default in CI); only other codes are failures.
+          & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $out 'bat')
+          if ($LASTEXITCODE -ne 0) { throw "convert exit $LASTEXITCODE" }
+          & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $out 'noocr') --no-ocr
+          if ($LASTEXITCODE -ne 4) { throw "expected exit 4 (scale not measured), got $LASTEXITCODE" }
+          if (Test-Path (Join-Path $out 'noocr\plan.dxf')) { throw 'a DXF was written although the scale stop fired' }
           & .\pdf2dwg.bat --check
           "check exit $LASTEXITCODE"
           if ($LASTEXITCODE -notin 0, 1) { throw "check exit $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
 
-      - name: Vector demo + bench
+      - uses: actions/download-artifact@v4
+        with:
+          name: parity-inputs
+          path: ${{ runner.temp }}/inputs
+
+      - name: Parity conversion (same input files as macOS)
         shell: pwsh
         run: |
           $py = Join-Path $env:LOCALAPPDATA 'pdf2dwg\venv\Scripts\python.exe'
-          $out = Join-Path $env:RUNNER_TEMP 'out 한글 폴더'
-          $gen = Join-Path $env:RUNNER_TEMP 'regenerated'
-          & $py -X utf8 demo\generate.py $gen --vector-pdf (Join-Path $gen 'plan-vector.pdf')
-          if ($LASTEXITCODE -ne 0) { throw "generate exit $LASTEXITCODE" }
-          foreach ($b in 'pymupdf', 'pdfium') {
-            & .\pdf2dwg.bat (Join-Path $gen 'plan-vector.pdf') --out-dir (Join-Path $out "vector-$b") --paper-scale 50 --pdf-backend $b
-            if ($LASTEXITCODE -ne 0) { throw "vector convert $b exit $LASTEXITCODE" }
-          }
-          Push-Location bench
-          foreach ($case in 'pymupdf\plan', 'pdfium\plan', 'vector-pymupdf\plan-vector', 'vector-pdfium\plan-vector') {
-            $name = $case -replace '[\\]', '-'
-            & $py -X utf8 score.py (Join-Path $out "$case.dxf") --reference ..\demo\reference.dxf --evidence (Join-Path $out "score-$name.json")
-            if ($LASTEXITCODE -ne 0) { throw "score $case exit $LASTEXITCODE" }
-          }
-          Pop-Location
-          foreach ($j in Get-ChildItem $out -Recurse -Filter 'plan*.json' | Where-Object { $_.Name -notlike 'score-*' }) {
-            $r = Get-Content $j.FullName -Raw -Encoding utf8 | ConvertFrom-Json
-            if ($r.dwg_reopen.exporter) { "$($j.FullName): DWG written by $($r.dwg_reopen.exporter)" }
-            else { "$($j.FullName): DWG writer not available in CI (DXF only)" }
-          }
-          Copy-Item -Recurse $out (Join-Path $env:RUNNER_TEMP 'artifacts')
+          $gen = Join-Path $env:RUNNER_TEMP 'inputs'
+          $out = Join-Path $env:RUNNER_TEMP 'artifacts'
+          & $py -X utf8 bench\parity.py collect --out (Join-Path $out 'parity') --summary (Join-Path $out 'parity-windows.json') `
+            --case "demo=demo\plan.pdf" --case "vector=$gen\plan-vector.pdf|--paper-scale|50" `
+            --case "r124=$gen\raster-124.png" --case "r248=$gen\raster-248.png" `
+            --case "r372=$gen\raster-372.png" -- $py -X utf8 -I scripts\pdf2dwg.py
+          if ($LASTEXITCODE -ne 0) { throw "parity collect exit $LASTEXITCODE" }
+          Copy-Item -Recurse (Join-Path $env:RUNNER_TEMP 'out 한글 폴더') (Join-Path $out 'bat')
+
+      - name: Release zip - build, then install from it into a fresh profile (pinned Tesseract download, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'artifacts'
+          python -X utf8 release\build_zip.py ci (Join-Path $out 'zip')
+          if ($LASTEXITCODE -ne 0) { throw "build_zip exit $LASTEXITCODE" }
+          $x = Join-Path $env:RUNNER_TEMP 'unzipped'
+          Expand-Archive (Join-Path $out 'zip\pdf2dwg-windows-ci.zip') $x
+          $fresh = Join-Path $env:RUNNER_TEMP 'fresh-profile'
+          New-Item -ItemType Directory -Force $fresh | Out-Null
+          $env:LOCALAPPDATA = $fresh
+          $log = Join-Path $out 'zip-install.log'
+          cmd /c "`"$x\pdf2dwg-windows-ci\install.bat`" > `"$log`" 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) { throw "zip install exit $code" }
+          if (-not (Test-Path (Join-Path $fresh 'pdf2dwg\tesseract\tesseract.exe'))) { throw 'no Tesseract in the fresh profile' }
+          & "$x\pdf2dwg-windows-ci\pdf2dwg.bat" "$x\pdf2dwg-windows-ci\demo\plan.pdf" --out-dir (Join-Path $out 'zip-demo')
+          if ($LASTEXITCODE -ne 0) { throw "zip demo convert exit $LASTEXITCODE" }
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: windows-results
           path: ${{ runner.temp }}/artifacts
 
   macos:
+    needs: inputs
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Tools
-        run: brew install tesseract libredwg
+        run: brew install tesseract libredwg && tesseract --version
       - name: Setup (default, no PyMuPDF)
         run: python scripts/pdf2dwg.py --setup
-      - name: Convert demo and run bench
+      - uses: actions/download-artifact@v4
+        with:
+          name: parity-inputs
+          path: ${{ runner.temp }}/inputs
+      - name: Parity conversion (same input files as Windows)
         run: |
           set -e
-          OUT="$RUNNER_TEMP/out 한글 폴더"
           PY="$HOME/.cache/pdf2dwg/venv/bin/python"
-          python scripts/pdf2dwg.py demo/plan.pdf --out-dir "$OUT/pdfium"
-          python scripts/pdf2dwg.py --setup --with-pymupdf
-          python scripts/pdf2dwg.py demo/plan.pdf --out-dir "$OUT/pymupdf" --pdf-backend pymupdf
-          cd bench
-          for b in pymupdf pdfium; do
-            "$PY" score.py "$OUT/$b/plan.dxf" --reference ../demo/reference.dxf --evidence "$OUT/score-$b.json"
-          done
-          mkdir -p "$RUNNER_TEMP/artifacts" && cp -R "$OUT"/. "$RUNNER_TEMP/artifacts/"
+          GEN="$RUNNER_TEMP/inputs"
+          OUT="$RUNNER_TEMP/artifacts"
+          "$PY" bench/parity.py collect --out "$OUT/parity" --summary "$OUT/parity-macos.json" \
+            --case "demo=demo/plan.pdf" --case "vector=$GEN/plan-vector.pdf|--paper-scale|50" \
+            --case "r124=$GEN/raster-124.png" --case "r248=$GEN/raster-248.png" \
+            --case "r372=$GEN/raster-372.png" -- "$PY" -X utf8 -I scripts/pdf2dwg.py
+      - name: Release zip built on macOS (must be byte-identical to the Windows build)
+        run: python3 release/build_zip.py ci "$RUNNER_TEMP/artifacts/zip"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: macos-results
           path: ${{ runner.temp }}/artifacts
+
+  parity:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+      - name: Compare Windows and macOS within the tolerances of bench/parity.py
+        run: python3 bench/parity.py compare results/windows-results/parity-windows.json results/macos-results/parity-macos.json --report parity-report.txt
+      - name: Same release zip bytes on both systems
+        run: |
+          cat results/windows-results/zip/*.sha256 results/macos-results/zip/*.sha256 | tee -a parity-report.txt
+          test "$(cut -d' ' -f1 results/windows-results/zip/*.sha256)" = "$(cut -d' ' -f1 results/macos-results/zip/*.sha256)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-report
+          path: parity-report.txt
