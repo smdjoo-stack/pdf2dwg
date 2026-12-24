@@ -1165,7 +1165,7 @@ def choose_dpi(args, source_ppi):
 
 def resolution_check(page_no, source_ppi, warnings):
     if source_ppi and min(source_ppi) < LOW_PPI:
-        text = (f'page {page_no}: the scan inside the PDF is only about {min(source_ppi):.0f} ppi. Lines and '
+        text = (f'page {page_no}: the scanned image is only about {min(source_ppi):.0f} ppi. Lines and '
                 f'Korean text come out better from a scan of 300 ppi or more; rescan the paper if you can.')
         print('pdf2dwg: warning: '+text, file=sys.stderr)
         warnings.append(text)

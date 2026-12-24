@@ -12,13 +12,15 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 
 **시험 범위:**
 
-- **시험함:** macOS 27(Apple Silicon)에서 직접 실행했습니다. GitHub의 Windows 실행기(windows-latest)와 macOS 실행기(macos-latest)에서도 매번 실행합니다. 두 실행기는 같은 입력 5개(데모 스캔, 벡터 데모, 데모를 124·248·372 dpi로 찍은 이미지)를 변환합니다. 결과가 정해 둔 허용 범위 안에서 같아야 통과합니다. Windows 실행기에서는 설치 파일 `install.bat`(Tesseract 고정 버전 설치 포함), 릴리스 zip을 새 사용자 폴더에 설치하는 과정, 한글·공백이 들어간 출력 폴더도 확인합니다. 실행 기록은 아래 "Windows 판 변경 내역"에 있습니다.
+- **시험함:** macOS 27(Apple Silicon)에서 직접 실행했습니다. GitHub의 Windows 실행기(windows-latest)와 macOS 실행기(macos-latest)에서도 매번 실행합니다. 두 실행기는 같은 입력 5개(데모 스캔, 벡터 데모, 데모를 124·248·372 dpi로 찍은 이미지)를 변환합니다. 결과가 정해 둔 허용 범위 안에서 같아야 통과합니다. Windows 실행기에서는 설치 파일 `install.bat`(Tesseract 고정 버전 설치 포함), 릴리스 zip을 새 사용자 폴더에 설치하는 과정, 한글·공백이 들어간 출력 폴더도 확인합니다. 실행 기록은 아래 "Windows 판 변경 내역" 첫머리와 GitHub의 Actions 탭에 있습니다.
 - **시험하지 않음:**
   - **AutoCAD 연동 전부.** `accoreconsole`로 DWG 저장하기, `PDF2DWG`·`PDF2DWGSCALE` 명령, AutoCAD에서 맑은 고딕으로 한글이 보이는지가 여기에 들어갑니다. 이 도구를 만든 Mac에도, GitHub 실행기에도 AutoCAD가 없습니다.
   - **사람이 쓰는 실제 Windows PC.** 사용자 계정 컨트롤(UAC) 허락 창, 회사 보안 프로그램 같은 환경이 여기에 들어갑니다.
   - **Linux.**
 
 ### Windows 판 변경 내역 (2026-12-24)
+
+CI 실행 기록(비교 70개 항목 모두 허용 범위 안, 두 운영체제의 zip SHA-256 동일): https://github.com/smdjoo-stack/pdf2dwg/actions/runs/51614548948
 
 다른 컴퓨터(Windows + AutoCAD)에서 변환하면 "선이 빠지거나 지저분하고, 한글이 깨지거나 없고, 크기·축척이 다르다"는 문제가 보고되었습니다. 원인으로 확인했거나 가능성이 큰 것을 고쳤습니다.
 
@@ -272,7 +274,7 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 
 **축척을 못 잰 도면 고치기 (`PDF2DWGSCALE`).** `PDF2DWG` 명령은 변환기에 `--allow-unverified-scale`을 넘깁니다. 그래서 OCR이 축척을 못 재도 1:100으로 가정한 도면이 열리고, 축척을 고치라는 안내가 뜹니다. 열린 도면에서 `PDF2DWGSCALE`을 입력한 뒤 실제 길이를 아는 두 점(예: 치수선의 양 끝)을 찍고, 그 실제 길이를 mm로 입력합니다. 그러면 모델 공간 전체를 첫 점을 기준으로 확대·축소합니다. **AutoCAD에서는 시험하지 않았습니다.**
 
-**직접 해 볼 5단계 시험 (Windows + AutoCAD).**
+**직접 해 볼 6단계 시험 (Windows + AutoCAD).**
 
 1. `install.bat`을 실행하고, 마지막 점검표에 `[OK] DWG writer: autocad=C:\Program Files\Autodesk\AutoCAD 20xx\accoreconsole.exe`가 나오는지 봅니다.
 2. 명령 프롬프트에서 `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "<저장소>\demo\plan.pdf" --out-dir "%TEMP%\p2d 시험" --dwg-engine autocad`를 실행합니다. 종료 코드 0, `plan.dwg` 생성, `plan.json`의 `dwg_reopen.exporter`가 `autocad`, `header`가 `AC1024`인지 확인합니다. 실패하면 화면 출력과 JSON을 보관합니다.
@@ -330,13 +332,15 @@ A local tool that turns PDF drawings (vector PDFs or scanned floor plans) and pl
 
 **What was tested:**
 
-- **Tested:** run by hand on macOS 27 (Apple Silicon), and on every push on GitHub's Windows runner (windows-latest) and macOS runner (macos-latest). Both runners convert the same five inputs: the demo scan, the vector demo, and the demo sheet rendered at 124, 248 and 372 dpi. The run passes only if the results agree within stated tolerances. The Windows runner also tests `install.bat` (including the pinned Tesseract install), installing the release zip into a fresh user profile, and an output folder whose name has Korean letters and spaces. The runs are listed under "Windows release changes".
+- **Tested:** run by hand on macOS 27 (Apple Silicon), and on every push on GitHub's Windows runner (windows-latest) and macOS runner (macos-latest). Both runners convert the same five inputs: the demo scan, the vector demo, and the demo sheet rendered at 124, 248 and 372 dpi. The run passes only if the results agree within stated tolerances. The Windows runner also tests `install.bat` (including the pinned Tesseract install), installing the release zip into a fresh user profile, and an output folder whose name has Korean letters and spaces. The runs are linked at the start of "Windows release changes" and listed in the repository's Actions tab.
 - **Not tested:**
   - **The whole AutoCAD integration.** This covers saving DWG through `accoreconsole`, the `PDF2DWG` and `PDF2DWGSCALE` commands, and whether AutoCAD shows Hangul in Malgun Gothic. There is no AutoCAD on the build Mac or on GitHub runners.
   - **A real Windows desktop PC.** This covers the User Account Control prompt and company security software.
   - **Linux.**
 
 ### Windows release changes (2026-12-24)
+
+CI run (all 70 parity checks within tolerance, same zip SHA-256 on both systems): https://github.com/smdjoo-stack/pdf2dwg/actions/runs/51614548948
 
 On another computer (Windows + AutoCAD) the output was reported as "lines missing or messy, Korean text broken or missing, size/scale wrong". These are the causes found or judged likely, and what was changed:
 
@@ -593,7 +597,7 @@ AutoCAD does not respond while it waits. If the converter is not installed, a me
 
 **Fixing a drawing whose scale was not measured (`PDF2DWGSCALE`).** The `PDF2DWG` command passes `--allow-unverified-scale` to the converter. So when OCR cannot measure the scale, the drawing still opens at an assumed 1:100, with a message to fix the scale. In the opened drawing type `PDF2DWGSCALE`, pick two points whose real distance you know (for example both ends of a dimension line) and type that distance in mm. Model space is then scaled about the first point. **Not tested in AutoCAD.**
 
-**Five-step manual test (Windows + AutoCAD).**
+**Six-step manual test (Windows + AutoCAD).**
 
 1. Run `install.bat` and check that the final checklist shows `[OK] DWG writer: autocad=C:\Program Files\Autodesk\AutoCAD 20xx\accoreconsole.exe`.
 2. In a command prompt run `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "<repository>\demo\plan.pdf" --out-dir "%TEMP%\p2d test" --dwg-engine autocad`. Expect exit code 0, a `plan.dwg`, and in `plan.json` `dwg_reopen.exporter` = `autocad` and `header` = `AC1024`. If it fails, keep the console output and the JSON.
