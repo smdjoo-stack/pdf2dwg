@@ -4,10 +4,14 @@
 # 3. runs "pdf2dwg.py --setup": virtual environment under %LOCALAPPDATA%\pdf2dwg\venv, pinned packages,
 #    Tesseract Korean/English models with pinned SHA-256. The default install has no AGPL package.
 #    install.bat -WithPyMuPDF also installs the optional PyMuPDF back end (AGPL-3.0) via --setup --with-pymupdf.
-# 4. reports Tesseract and DWG writers (AutoCAD, ODA File Converter, LibreDWG) as OK or MISSING
-# Nothing is installed outside %LOCALAPPDATA%\pdf2dwg. Uninstall: delete that folder.
+# 4. installs the pinned Tesseract OCR build (official tesseract-ocr release, SHA-256 checked) into
+#    %LOCALAPPDATA%\pdf2dwg\tesseract, so every PC reads text with the same OCR version (-NoTesseract skips it).
+#    The installer is taken from third_party\ next to this file when the release zip includes it, else downloaded.
+# 5. reports Tesseract and DWG writers (AutoCAD, ODA File Converter, LibreDWG) as OK or MISSING
+# Nothing else is installed outside %LOCALAPPDATA%\pdf2dwg. Uninstall: delete that folder; Tesseract also has
+# an uninstaller in %LOCALAPPDATA%\pdf2dwg\tesseract.
 # This file is ASCII only on purpose (Windows PowerShell 5.1 reads BOM-less files as ANSI).
-param([switch]$WithPyMuPDF)
+param([switch]$WithPyMuPDF, [switch]$NoTesseract)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Join-Path $env:LOCALAPPDATA 'pdf2dwg'
@@ -120,6 +124,49 @@ Copy-Item -Force (Join-Path $here 'scripts\pdf2dwg.py') (Join-Path $app 'pdf2dwg
 Copy-Item -Force (Join-Path $here 'pdf2dwg.bat') (Join-Path $app 'pdf2dwg.bat')
 Copy-Item -Force (Join-Path $here 'autocad\pdf2dwg.lsp') (Join-Path $app 'pdf2dwg.lsp')
 Write-Host "[OK] Converter copied to $app"
+
+# Pinned Tesseract OCR (Apache-2.0). Same version as the macOS CI (Homebrew) at the time of pinning.
+$tessVersion = '5.5.6'
+$tessFile = 'tesseract-ocr-w64-setup-5.5.6.20261219.exe'
+$tessSha256 = '094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8'
+$tessUrl = "https://github.com/tesseract-ocr/tesseract/releases/download/$tessVersion/$tessFile"
+$tessDir = Join-Path $root 'tesseract'
+$tessExe = Join-Path $tessDir 'tesseract.exe'
+$tessHave = ''
+if (Test-Path $tessExe) { try { $tessHave = (& $tessExe --version 2>&1 | Out-String) } catch { $tessHave = '' } }
+if ($NoTesseract) {
+    Write-Host '[SKIP] Pinned Tesseract not installed (-NoTesseract); a Tesseract on PATH or in Program Files is used.'
+} elseif ($tessHave -match [regex]::Escape("tesseract v$tessVersion")) {
+    Write-Host "[OK] Tesseract $tessVersion already in $tessDir"
+} else {
+    $installer = Join-Path $here (Join-Path 'third_party' $tessFile)
+    if (-not (Test-Path $installer)) {
+        $downloads = Join-Path $root 'downloads'
+        New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+        $installer = Join-Path $downloads $tessFile
+        if (-not (Test-Path $installer)) {
+            Write-Host "Downloading Tesseract $tessVersion from $tessUrl"
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $pending = "$installer.pending"
+            Invoke-WebRequest -UseBasicParsing -Uri $tessUrl -OutFile $pending
+            Move-Item -Force $pending $installer
+        }
+    }
+    $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+    if ($hash -ne $tessSha256) {
+        Remove-Item -Force $installer -ErrorAction SilentlyContinue
+        Write-Host "[ERROR] Tesseract installer checksum mismatch ($hash). Nothing was installed. Run install.bat again."
+        exit 1
+    }
+    Write-Host "Installing Tesseract $tessVersion into $tessDir (Windows may ask for permission)"
+    # NSIS installer: /S silent, /D= target folder (must be the last argument, unquoted).
+    $p = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$tessDir") -Wait -PassThru
+    if (-not (Test-Path $tessExe)) {
+        Write-Host "[ERROR] Tesseract setup ended (exit $($p.ExitCode)) but $tessExe is missing."
+        exit 1
+    }
+    Write-Host "[OK] Tesseract $tessVersion installed: $tessExe"
+}
 
 $exe = $python[0]
 $rest = @()

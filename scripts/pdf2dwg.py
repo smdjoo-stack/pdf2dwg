@@ -62,11 +62,20 @@ RUNTIME_DEPS = (
 )
 # Optional PDF back end, licensed AGPL-3.0 (or Artifex commercial). Installed only by --setup --with-pymupdf.
 OPTIONAL_PYMUPDF = 'pymupdf==1.28.2'
-# Korean AutoCAD text style for --template korean-autocad (also --korean-font / --korean-bigfont).
-# whgtxt.shx is in Autodesk's list of Korean big fonts; which SHX font and big font Korean AutoCAD itself
-# uses by default is UNVERIFIED, so both are settings here. Change them if your installation differs.
-KOREAN_AUTOCAD_FONT = 'romans.shx'
-KOREAN_AUTOCAD_BIGFONT = 'whgtxt.shx'
+# Font of the text style every converted TEXT uses. Malgun Gothic (malgun.ttf) is the Korean system font of
+# Windows (Vista and later), so AutoCAD on Windows can draw Hangul with it without any template. The earlier
+# default NotoSansCJK-Regular.ttc is not on Windows, and AutoCAD drew Korean text with a substitute font.
+TEXT_FONT = 'malgun.ttf'
+# --template korean-autocad (turned on automatically when AutoCAD writes the DWG) gives the Standard style the
+# same TrueType font, so text typed later in AutoCAD can also show Hangul. SHX users can pass, for example,
+# --korean-font romans.shx --korean-bigfont whgtxt.shx (whgtxt.shx is in Autodesk's list of Korean big fonts;
+# whether SHX big fonts show Unicode Hangul from this DXF is UNVERIFIED).
+KOREAN_AUTOCAD_FONT = TEXT_FONT
+KOREAN_AUTOCAD_BIGFONT = ''
+# Exit code when a scan's scale could not be measured and the user gave none (see --allow-unverified-scale).
+EXIT_SCALE_UNVERIFIED = 4
+# Below this source resolution the converter warns that a rescan would help (README, resolution experiment).
+LOW_PPI = 200
 # SAVEAS file-format keyword typed by the AutoCAD console script. '2010' appears in Autodesk's documented
 # SAVEAS prompt (macOS 2025 help); the Windows keyword list is UNVERIFIED. 2010 DWG files start with AC1024.
 AUTOCAD_DWG_VERSION = '2010'
@@ -103,6 +112,13 @@ def program_dirs():
 
 
 def find_tesseract():
+    """PDF2DWG_TESSERACT, then the pinned copy install.ps1 puts under the cache folder (Windows), then PATH."""
+    override = os.environ.get('PDF2DWG_TESSERACT')
+    if override and Path(override).is_file():
+        return override
+    pinned = CACHE_ROOT / 'tesseract' / ('tesseract.exe' if os.name == 'nt' else 'tesseract')
+    if pinned.is_file():
+        return str(pinned)
     found = shutil.which('tesseract')
     if found or os.name != 'nt':
         return found
@@ -346,6 +362,10 @@ class ToolMissing(RuntimeError):
     pass
 
 
+class ScaleUnverified(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class Word:
     value: str
@@ -460,10 +480,16 @@ def copy_table(source_table, dest_table, attributes):
             dest_table.new(name,dxfattribs=fields)
 
 
-def korean_autocad_template(doc, font, bigfont):
+def korean_autocad_template(doc, font, bigfont, automatic=False):
     for name in ('Standard', 'PDF_OCR'):
-        doc.styles.get(name).update_dxf_attribs({'font':font,'bigfont':bigfont})
-    return {'builtin':'korean-autocad','font':font,'bigfont':bigfont,'styles':['Standard','PDF_OCR']}
+        style = doc.styles.get(name)
+        style.dxf.font = font
+        if bigfont:
+            style.dxf.bigfont = bigfont
+        elif style.dxf.hasattr('bigfont'):
+            style.dxf.discard('bigfont')
+    return {'builtin':'korean-autocad','font':font,'bigfont':bigfont or None,'styles':['Standard','PDF_OCR'],
+            'automatic':automatic}
 
 
 def apply_template(doc, filename, job):
@@ -516,6 +542,15 @@ class PageData:
     raster_coverage: float
     has_text: bool
     render: object             # render(dpi) -> 2-D uint8 array
+    image_ppi: tuple = None    # (x, y) resolution of the embedded images, area-weighted; None without images
+
+
+def weighted_ppi(samples):
+    """samples: (ppi_x, ppi_y, area). Area-weighted mean resolution of a page's embedded images."""
+    total = sum(a for _, _, a in samples)
+    if not samples or total <= 0:
+        return None
+    return (sum(x*a for x, _, a in samples)/total, sum(y*a for _, y, a in samples)/total)
 
 
 class MuPdfSource:
@@ -563,13 +598,20 @@ class MuPdfSource:
                 for span in line['spans']:
                     spans.append((span['text'], span['size'], p(pymupdf.Point(span['origin'])),
                                   math.degrees(math.atan2(-dy,dx))-page.rotation))
-        boxes = [pymupdf.Rect(im['bbox']) & page.rect for im in page.get_image_info()]
+        infos = page.get_image_info()
+        boxes = [pymupdf.Rect(im['bbox']) & page.rect for im in infos]
         coverage = sum(b.get_area() for b in boxes)/max(page.rect.get_area(),1)
+        samples = []
+        for im, box in zip(infos, boxes):
+            t = im.get('transform') or (0, 0, 0, 0, 0, 0)
+            wide, high = math.hypot(t[0], t[1])/72, math.hypot(t[2], t[3])/72
+            if im.get('width') and im.get('height') and wide > 0 and high > 0:
+                samples.append((im['width']/wide, im['height']/high, box.get_area()))
         def render(dpi):
             pix = page.get_pixmap(dpi=dpi,colorspace=pymupdf.csGRAY,alpha=False)
             return np.frombuffer(pix.samples,dtype=np.uint8).reshape(pix.height,pix.width)
         return PageData(page.rect.height, page.rect.width, paths, spans, coverage,
-                        bool(page.get_text().strip()), render)
+                        bool(page.get_text().strip()), render, weighted_ppi(samples))
 
 
 class PdfiumSource:
@@ -622,7 +664,7 @@ class PdfiumSource:
                 return (1., 0., 0., 1., 0., 0.)
             return (fs.a, fs.b, fs.c, fs.d, fs.e, fs.f)
         textpage = page.get_textpage()
-        paths, spans, image_area = [], [], 0.
+        paths, spans, image_area, samples = [], [], 0., []
         def walk(count, get, parent, ctm, depth):
             nonlocal image_area
             for i in range(count(parent)):
@@ -647,7 +689,12 @@ class PdfiumSource:
                     corners = [display(*apply(m, u, v)) for u, v in ((0,0),(1,0),(1,1),(0,1))]
                     xs = [min(max(c[0],0),width) for c in corners]
                     ys = [min(max(c[1],0),height) for c in corners]
-                    image_area += (max(xs)-min(xs))*(max(ys)-min(ys))
+                    area = (max(xs)-min(xs))*(max(ys)-min(ys))
+                    image_area += area
+                    pw, ph = ctypes.c_uint(), ctypes.c_uint()
+                    wide, high = math.hypot(m[0], m[1])/72, math.hypot(m[2], m[3])/72
+                    if raw.FPDFImageObj_GetImagePixelSize(obj, pw, ph) and wide > 0 and high > 0 and pw.value:
+                        samples.append((pw.value/wide, ph.value/high, area))
         def path_items(obj, m):
             items, start, current = [], None, None
             segments = [raw.FPDFPath_GetPathSegment(obj, j) for j in range(raw.FPDFPath_CountSegments(obj))]
@@ -684,7 +731,8 @@ class PdfiumSource:
         def render(dpi):
             bitmap = page.render(scale=dpi/72, grayscale=True)
             return np.ascontiguousarray(bitmap.to_numpy())
-        return PageData(height, width, paths, spans, image_area/max(width*height, 1), has_text, render)
+        return PageData(height, width, paths, spans, image_area/max(width*height, 1), has_text, render,
+                        weighted_ppi(samples))
 
 
 class ImageSource:
@@ -746,7 +794,7 @@ def vector_page(msp,page,paths,scale,x_offset):
     for text,size,origin,rotation in page.spans:
         value=text.strip()
         if value:
-            msp.add_text(value,dxfattribs={'layer':'TEXT','height':size*factor*.72,
+            msp.add_text(value,dxfattribs={'layer':'TEXT','style':'PDF_OCR','height':size*factor*.72,
                 'rotation':rotation}).set_placement(point(origin))
     return page.width*factor, {'unsupported_path_items':skipped,'mm_per_pdf_point':factor}
 
@@ -1059,6 +1107,18 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
         sx,x_samples=axis_calibration(gray,words,False,fallback)
         sy,y_samples=axis_calibration(gray,words,True,fallback)
         mode='OCR consensus' if sx or sy else 'nominal paper scale; model scale unverified'
+        if not (sx or sy):
+            if args.paper_scale:
+                mode='user paper scale (OCR found no scale)'
+            elif not args.allow_unverified_scale:
+                # Never fall back silently to an assumed 1:100 sheet: the drawing would come out at a wrong size.
+                raise ScaleUnverified(
+                    'the scale could not be measured: OCR did not read two dimensions that match their dimension '
+                    'lines' + (' (OCR is off: --no-ocr)' if args.no_ocr else '') + '. Nothing was written. '
+                    'Run again with the drawing scale, e.g. --paper-scale 100 for a 1:100 sheet, or with '
+                    f'--mm-per-pixel <mm per pixel at {dpi} dpi>; or add --allow-unverified-scale to write the '
+                    'drawing at an assumed 1:100 sheet scale and fix it in CAD (AutoCAD: PDF2DWGSCALE, '
+                    'two points and their real length).')
         sx,sy=sx or sy or fallback,sy or sx or fallback
     heights=gray.shape[0]
     paths=list(extracted_polylines(gray,words,dpi))
@@ -1090,8 +1150,61 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
     return gray.shape[1]*sx,{'deskew_degrees':angle,'mm_per_pixel_xy':[sx,sy],'scale_source':mode,
                            'scale_observations_x':x_samples,'scale_observations_y':y_samples,
                            'ocr_words':len(words),'emitted_text':len(kept),'possible_wall_edges':len(paired),
-                           'processing_dpi':dpi}
+                           'processing_dpi':dpi,'scale_verified':mode!='nominal paper scale; model scale unverified'}
 
+
+
+def choose_dpi(args, source_ppi):
+    """Processing dpi for a PDF scan page and where it came from. --dpi always wins."""
+    if args.dpi:
+        return args.dpi, 'user --dpi'
+    if source_ppi and min(source_ppi) >= 187:
+        return 372, 'preflight: embedded images >= 187 ppi'
+    return DEFAULT_DPI, 'default' if not source_ppi else 'preflight: embedded images < 187 ppi'
+
+
+def resolution_check(page_no, source_ppi, warnings):
+    if source_ppi and min(source_ppi) < LOW_PPI:
+        text = (f'page {page_no}: the scan inside the PDF is only about {min(source_ppi):.0f} ppi. Lines and '
+                f'Korean text come out better from a scan of 300 ppi or more; rescan the paper if you can.')
+        print('pdf2dwg: warning: '+text, file=sys.stderr)
+        warnings.append(text)
+
+
+def environment_facts(tessdata, langs, engines):
+    """What produced this output: needed to compare results between computers."""
+    import hashlib
+    import platform
+    from importlib import metadata
+    packages = {}
+    for name in ('ezdxf', 'numpy', 'opencv-python', 'pypdfium2', 'scikit-image', 'scipy', 'pillow', 'pymupdf'):
+        try:
+            packages[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pass
+    try:
+        import pypdfium2
+        pdfium = str(pypdfium2.PDFIUM_INFO)
+    except (ImportError, AttributeError):
+        pdfium = None
+    version = None
+    if TESSERACT:
+        try:
+            done = subprocess.run([TESSERACT, '--version'], capture_output=True, timeout=60)
+            text = (done.stdout or done.stderr).decode('utf-8', 'replace').strip()
+            version = text.splitlines()[0].strip() if text else None
+        except (OSError, subprocess.SubprocessError) as exc:
+            version = f'unknown: {exc}'[:200]
+    models = {}
+    for lang in langs:
+        model = Path(tessdata)/f'{lang}.traineddata' if tessdata else None
+        models[lang] = hashlib.sha256(model.read_bytes()).hexdigest() if model and model.is_file() else None
+    return {'os': platform.platform(), 'machine': platform.machine(), 'python': platform.python_version(),
+            'packages': packages, 'pdfium': pdfium,
+            'tesseract': {'path': TESSERACT, 'version': version},
+            'tessdata_dir': str(tessdata) if tessdata else None, 'traineddata_sha256': models,
+            'dwg_writers_available': [e[0] for e in engines],
+            'converter_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 
 
 def positive_float(value):
@@ -1128,7 +1241,7 @@ def main():
     parser.epilog = ('First-time setup: run this script with --setup and nothing else '
                      '(--setup --with-pymupdf also installs the optional AGPL-3.0 PyMuPDF back end). '
                      '--check lists missing tools. Exit codes: 0 ok, 1 conversion error, 2 usage or missing tool, '
-                     '3 runtime not set up.')
+                     f'3 runtime not set up, {EXIT_SCALE_UNVERIFIED} scale not measured (see --allow-unverified-scale).')
     parser.add_argument('pdf',type=Path,help='PDF, or a PNG/JPG/TIFF/BMP image of a plan')
     parser.add_argument('--out-dir',type=Path,default=Path.cwd())
     parser.add_argument('--stem',help='Output base name, default is the input stem')
@@ -1144,8 +1257,15 @@ def main():
     parser.add_argument('--paper-scale',type=positive_float,default=None,
                         help='Model-to-paper ratio. Defaults to 1 for vectors, 100 as an unverified scan fallback.')
     parser.add_argument('--mm-per-pixel',type=positive_float,help='Measured raster calibration at --dpi')
-    parser.add_argument('--dpi',choices=[124,186,248,300,372],type=int,default=248,
-                        help='PDF scan processing resolution. Images keep their own pixels; their DPI tag is used, else this value.')
+    parser.add_argument('--dpi',choices=[124,186,248,300,372],type=int,default=None,
+                        help='PDF scan processing resolution. Default: 372 when the scan inside the PDF has 187 ppi or '
+                        f'more, else {248}. Images keep their own pixels; their DPI tag is used, else this value.')
+    parser.add_argument('--allow-unverified-scale',action='store_true',
+                        help='When OCR cannot measure the scale and no --paper-scale/--mm-per-pixel is given, still '
+                        f'write the drawing at an assumed 1:100 sheet scale (exit code {EXIT_SCALE_UNVERIFIED}) instead of stopping')
+    parser.add_argument('--text-font',default=TEXT_FONT,help='Font file of the PDF_OCR text style (default malgun.ttf)')
+    parser.add_argument('--no-auto-template',action='store_true',
+                        help='Do not turn on --template korean-autocad automatically when AutoCAD writes the DWG')
     parser.add_argument('--lang',default='kor+eng')
     parser.add_argument('--tessdata',type=Path)
     parser.add_argument('--no-ocr',action='store_true')
@@ -1188,15 +1308,21 @@ def main():
     except ToolMissing as exc:
         parser.error(str(exc))
     TESSERACT=find_tesseract()
+    if args.mode!='vector' and not args.no_ocr and args.tessdata:
+        missing=[lang for lang in args.lang.split('+') if not (args.tessdata/f'{lang}.traineddata').is_file()]
+        if missing:
+            parser.error(f'OCR model(s) {missing} not in {args.tessdata}; run --setup or pass --tessdata')
     if not args.no_ocr and args.mode!='vector' and not TESSERACT:
         parser.error('Tesseract OCR not found. Install: '+install_hint('tesseract')+' -- or choose --no-ocr')
     doc=ezdxf.new('R2010',units=4)
     msp=doc.modelspace()
     for name,color in LAYERS.items():
         doc.layers.new(name,dxfattribs={'color':color})
-    doc.styles.new('PDF_OCR',dxfattribs={'font':'NotoSansCJK-Regular.ttc'})
+    doc.styles.new('PDF_OCR',dxfattribs={'font':args.text_font})
     report={'source':str(args.pdf),'pages':[],'units':'mm','template':None,
-            'pdf_backend':None if args.pdf.suffix.lower() in IMAGE_SUFFIXES else args.pdf_backend}
+            'pdf_backend':None if args.pdf.suffix.lower() in IMAGE_SUFFIXES else args.pdf_backend,
+            'environment':environment_facts(args.tessdata,args.lang.split('+'),engines),'warnings':[]}
+    auto_template=(not args.template and not args.no_auto_template and bool(engines) and engines[0][0]=='autocad')
     source=open_source(args.pdf,args.pdf_backend)
     try:
         with tempfile.TemporaryDirectory(prefix='.pdf2dwg-',dir=work_parent(args.out_dir)) as tmp:
@@ -1205,8 +1331,8 @@ def main():
                 args.tessdata=Path(shutil.copytree(args.tessdata,work/'tessdata'))
             if args.page is not None and not 1<=args.page<=len(source):
                 parser.error('page is outside the PDF')
-            if builtin_template:
-                report['template']=korean_autocad_template(doc,args.korean_font,args.korean_bigfont)
+            if builtin_template or auto_template:
+                report['template']=korean_autocad_template(doc,args.korean_font,args.korean_bigfont,auto_template)
             elif args.template:
                 report['template']=apply_template(doc,args.template,work)
             indices=[args.page-1] if args.page is not None else range(len(source))
@@ -1217,8 +1343,10 @@ def main():
                 folder.mkdir()
                 if isinstance(source,ImageSource):
                     mode,coverage='raster',1.
-                    dpi=source.dpi or args.dpi
+                    dpi=source.dpi or args.dpi or DEFAULT_DPI
+                    resolution_check(i+1,(source.dpi,source.dpi) if source.dpi else None,report['warnings'])
                     width,info=raster_page(msp,source.gray,dpi,args,x_offset,folder)
+                    info['dpi_source']='image DPI tag' if source.dpi else ('user --dpi' if args.dpi else 'default')
                 else:
                     page=source.page(i)
                     detected,paths,coverage=pdf_mode(page)
@@ -1226,7 +1354,11 @@ def main():
                     if mode=='vector':
                         width,info=vector_page(msp,page,paths,args.paper_scale or 1,x_offset)
                     else:
-                        width,info=raster_page(msp,page.render(args.dpi),args.dpi,args,x_offset,folder)
+                        dpi,why=choose_dpi(args,page.image_ppi)
+                        resolution_check(i+1,page.image_ppi,report['warnings'])
+                        width,info=raster_page(msp,page.render(dpi),dpi,args,x_offset,folder)
+                        info['dpi_source']=why
+                        info['source_image_ppi_xy']=list(page.image_ppi) if page.image_ppi else None
                 report['pages'].append({'page':i+1,'mode':mode,'raster_coverage_estimate':coverage,
                                         'entities':len(msp)-count,**info})
                 x_offset+=width*1.05
@@ -1267,14 +1399,23 @@ def main():
                      ensure_ascii=False))
     if engines and not output[1].exists():
         raise RuntimeError('no DWG was written (see dwg_writer_failures in the JSON report); the DXF is complete')
+    if any(page.get('scale_verified') is False for page in report['pages']):
+        print('pdf2dwg: warning: the scale is NOT measured (assumed 1:100 sheet). Scale the drawing in CAD before '
+              'measuring anything (AutoCAD: PDF2DWGSCALE).', file=sys.stderr)
+        return EXIT_SCALE_UNVERIFIED
+    return 0
 
 
 TESSERACT=None
+DEFAULT_DPI=248
 
 
 if __name__=='__main__':
     try:
-        main()
+        sys.exit(main())
+    except ScaleUnverified as exc:
+        print(f'pdf2dwg: stopped: {exc}', file=sys.stderr)
+        sys.exit(EXIT_SCALE_UNVERIFIED)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         if os.environ.get('PDF2DWG_DEBUG'):
             raise
