@@ -20,7 +20,7 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 
 ### Windows 판 변경 내역 (2026-12-24)
 
-CI 실행 기록(비교 70개 항목 모두 허용 범위 안, 두 운영체제의 zip SHA-256 동일): https://github.com/smdjoo-stack/pdf2dwg/actions/runs/51614548948
+CI 실행 기록(비교 70개 항목 모두 허용 범위 안, 두 운영체제의 zip SHA-256 동일): 이 저장소 Actions 탭의 실행 번호 51614548948 (워크플로 windows-and-macos)
 
 다른 컴퓨터(Windows + AutoCAD)에서 변환하면 "선이 빠지거나 지저분하고, 한글이 깨지거나 없고, 크기·축척이 다르다"는 문제가 보고되었습니다. 원인으로 확인했거나 가능성이 큰 것을 고쳤습니다.
 
@@ -340,7 +340,7 @@ A local tool that turns PDF drawings (vector PDFs or scanned floor plans) and pl
 
 ### Windows release changes (2026-12-24)
 
-CI run (all 70 parity checks within tolerance, same zip SHA-256 on both systems): https://github.com/smdjoo-stack/pdf2dwg/actions/runs/51614548948
+CI run (all 70 parity checks within tolerance, same zip SHA-256 on both systems): run number 51614548948 of the windows-and-macos workflow in this repository's Actions tab
 
 On another computer (Windows + AutoCAD) the output was reported as "lines missing or messy, Korean text broken or missing, size/scale wrong". These are the causes found or judged likely, and what was changed:
 
