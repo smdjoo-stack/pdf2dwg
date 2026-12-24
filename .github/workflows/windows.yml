@@ -70,8 +70,11 @@ jobs:
             & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $out $b) --pdf-backend $b
             if ($LASTEXITCODE -ne 0) { throw "convert $b exit $LASTEXITCODE" }
           }
+          # --check exits 1 when no DWG writer is installed (the default in CI); only other codes are failures.
           & .\pdf2dwg.bat --check
           "check exit $LASTEXITCODE"
+          if ($LASTEXITCODE -notin 0, 1) { throw "check exit $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
 
       - name: Vector demo + bench
         shell: pwsh
