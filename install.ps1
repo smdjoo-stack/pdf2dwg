@@ -152,7 +152,11 @@ if ($NoTesseract) {
             Move-Item -Force $pending $installer
         }
     }
-    $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+    # .NET directly, not Get-FileHash: that cmdlet is missing when Windows PowerShell 5.1 inherits PowerShell 7's
+    # PSModulePath (seen on GitHub's runner when install.bat is started from pwsh).
+    $stream = [System.IO.File]::OpenRead($installer)
+    try { $hash = -join ([System.Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) }
+    finally { $stream.Dispose() }
     if ($hash -ne $tessSha256) {
         Remove-Item -Force $installer -ErrorAction SilentlyContinue
         Write-Host "[ERROR] Tesseract installer checksum mismatch ($hash). Nothing was installed. Run install.bat again."

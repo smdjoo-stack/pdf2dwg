@@ -29,13 +29,13 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 | 크기·축척이 틀림 | OCR이 치수를 못 읽으면 1:100 종이라고 **조용히 가정**했습니다. | 이제는 멈추고 이유를 알려 줍니다(종료 코드 4). `--paper-scale`이나 `--mm-per-pixel`로 축척을 주거나, `--allow-unverified-scale`로 가정한 축척 그대로 쓰게 할 수 있습니다. AutoCAD 명령 `PDF2DWG`는 이 경우 도면을 연 뒤 `PDF2DWGSCALE`(두 점을 찍고 실제 길이 입력)로 고치라고 알립니다. |
 | 컴퓨터마다 결과 비교가 어려움 | 어떤 환경에서 만들었는지 기록이 없었습니다. | 결과 JSON의 `environment`에 운영체제, Python과 패키지 버전, PDFium, Tesseract 경로와 버전, OCR 모델 SHA-256, 쓸 수 있는 DWG 변환기, 변환기 파일 SHA-256을 적습니다. 페이지마다 처리 dpi, dpi를 정한 근거, PDF 안 스캔 이미지의 해상도(ppi)도 적습니다. |
 
-품질 개선 시도와 측정 결과(도면 11장으로 측정, 자세한 표는 아래 "실측 한계"와 저장소 밖 BENCH.md):
+품질 개선 시도와 측정 결과(입력 11개로 측정: 합성 데모 도면에서 만든 5개, 실제 평면도 1장과 그 변형 6개. 실제 평면도는 제3자 저작물이라 저장소에 없음. 자세한 표는 저장소 밖 BENCH.md):
 
 - **원본 해상도 점검:** PDF 안 스캔 이미지의 ppi를 재고, 200 ppi 미만이면 "300 ppi 이상으로 다시 스캔하라"는 경고를 보여 줍니다. 경고는 화면과 JSON에 함께 남습니다. 이 점검은 **채택**했습니다. ppi에 따라 처리 dpi를 자동으로 고르는 기능(187 ppi 이상이면 372 dpi)은 **채택하지 않았습니다**. 선 일치도는 조금 올랐지만(F1@100 +0.002~+0.007) 방 이름 인식이 줄었습니다(10→6, 9→6, 8→5개/16). 그래서 기본 처리 dpi는 248 그대로입니다.
 - **AutoCAD일 때 한글 글꼴 템플릿 자동 켜기:** **채택**했습니다. 글꼴은 맑은 고딕입니다. AutoCAD에서는 시험하지 않았습니다.
-- **정밀 OCR 모델(tessdata_best):** **채택하지 않았습니다**. 실제 스캔에서 치수 인식이 16개에서 14개로 줄었고, 종합 점수도 0.432에서 0.415로 내려갔습니다. 처리 시간은 약 1.8배 늘었습니다. 합성 도면 4장에서는 3장이 오르고 1장이 내려갔습니다.
+- **정밀 OCR 모델(tessdata_best):** **채택하지 않았습니다**. 실제 스캔에서 치수 인식이 16개에서 14개로 줄었고, 종합 점수도 0.432에서 0.415로 내려갔습니다. 처리 시간은 약 1.8배 늘었습니다. 같은 평면도의 CAD 원본을 해상도별로 찍은 4개에서는 종합 점수가 3개 오르고 1개 내려갔습니다. 합성 데모에서는 차이가 없었습니다.
 - **축척을 못 잴 때 조용히 넘어가지 않기:** **채택**했습니다(위 표).
-- **AI 화질 향상(Real-ESRGAN ncnn, BSD-3-Clause):** **채택하지 않았습니다**. 실제 스캔에서 선 F1은 조금 올랐지만(0.503→0.519) 방 이름은 1개에서 0개로, 치수는 16개에서 15개로 줄었습니다. 망가뜨린 시험 도면에서는 OCR이 **틀린 축척**(정답 대비 약 80% 차이)을 찾아냈습니다. 그래서 `--enhance` 옵션은 넣지 않았습니다.
+- **AI 화질 향상(Real-ESRGAN ncnn, BSD-3-Clause):** **채택하지 않았습니다**. 실제 스캔에서 선 F1@50은 조금 올랐지만(0.503→0.519) 방 이름은 1개에서 0개로, 치수는 16개에서 15개로 줄었습니다. 망가뜨린 시험 도면에서는 OCR이 **틀린 축척**을 찾아냈습니다. 실제보다 약 32% 작은 값이어서, 정답에 맞추려면 1.48배 키워야 했습니다. 그래서 `--enhance` 옵션은 넣지 않았습니다.
 
 이 저장소에 있는 도구로는 PDF 자체의 화질을 올릴 수 없습니다. 결과를 좋게 하는 가장 확실한 방법은 **원본을 300 ppi 이상으로 다시 스캔**하는 것입니다. 실험에서 124→300 dpi 원본일 때 선 F1이 0.04 올랐습니다(아래 3번 표).
 
@@ -347,13 +347,13 @@ On another computer (Windows + AutoCAD) the output was reported as "lines missin
 | Wrong size/scale | When OCR could not read dimensions, the converter **silently assumed** a 1:100 sheet. | It now stops and says why (exit code 4). Give the scale with `--paper-scale` or `--mm-per-pixel`, or accept the assumption with `--allow-unverified-scale`. In that case the AutoCAD command `PDF2DWG` opens the drawing and tells you to run `PDF2DWGSCALE` (pick two points, type their real distance). |
 | Results hard to compare between PCs | Nothing recorded which environment produced a file. | The JSON `environment` block records the OS, Python and package versions, PDFium, Tesseract path and version, OCR model SHA-256, the available DWG writers and the converter's SHA-256. Each page records its processing dpi, why that dpi was used, and the ppi of the scan inside the PDF. |
 
-Quality trials, measured on 11 drawings (full table in "Measured limits" below and in BENCH.md outside the repository):
+Quality trials, measured on 11 inputs: 5 made from the synthetic demo sheet, and 6 from one real floor plan and its variants. The real plan is third-party work and is not in the repository. Full tables are in BENCH.md outside the repository:
 
 - **Source resolution check: adopted.** The converter measures the ppi of the scan inside a PDF and warns below 200 ppi ("rescan at 300 ppi or more"). The warning goes to the screen and to the JSON. **Choosing the processing dpi from that ppi was rejected.** The rule was 372 dpi at 187 ppi or more. Line F1@100 rose by 0.002–0.007, but room names fell (10→6, 9→6, 8→5 of 16). The default stays 248 dpi.
 - **Korean font template turned on automatically when AutoCAD writes the DWG: adopted.** The font is Malgun Gothic. This was not tested in AutoCAD.
-- **tessdata_best OCR models: rejected.** On the real scan, dimension values fell from 16 to 14 and the composite score from 0.432 to 0.415, and it ran about 1.8 times slower. On the four synthetic sheets, three rose and one fell.
+- **tessdata_best OCR models: rejected.** On the real scan, dimension values fell from 16 to 14 and the composite score from 0.432 to 0.415, and it ran about 1.8 times slower. On the four renderings of the same plan's CAD original at different resolutions, the composite rose on three and fell on one. The synthetic demo did not change.
 - **No silent fallback when the scale cannot be measured: adopted** (table above).
-- **AI upscaling (Real-ESRGAN ncnn, BSD-3-Clause): rejected.** On the real scan, line F1@50 rose (0.503→0.519), but room names fell from 1 to 0 and dimension values from 16 to 15. On the damaged test sheet OCR found a **wrong scale** (about 80% off). No `--enhance` option was added.
+- **AI upscaling (Real-ESRGAN ncnn, BSD-3-Clause): rejected.** On the real scan, line F1@50 rose (0.503→0.519), but room names fell from 1 to 0 and dimension values from 16 to 15. On the damaged test sheet OCR found a **wrong scale**, about 32% too small (alignment needed ×1.48). No `--enhance` option was added.
 
 Nothing in this repository can raise the quality of the PDF itself. The surest way to better output is to **rescan the original at 300 ppi or more**. In the experiment, a 300 dpi source instead of 124 dpi raised line F1 by 0.04 (table 3 below).
 
