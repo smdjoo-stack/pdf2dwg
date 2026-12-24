@@ -17,6 +17,7 @@ the line drawing. So:
   - processing dpi and DWG-independent outputs (mode, scale_verified): identical
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,7 @@ def collect(args):
         log = out / 'convert.log'
         with log.open('w', encoding='utf-8') as handle:
             code = subprocess.call(cmd, stdout=handle, stderr=subprocess.STDOUT)
-        row = {'exit': code}
+        row = {'exit': code, 'input_sha256': hashlib.sha256(Path(parts[0]).read_bytes()).hexdigest()}
         report = out / f'{name}.json'
         if report.is_file():
             r = json.loads(report.read_text(encoding='utf-8'))
@@ -79,7 +80,7 @@ def compare(args):
             lines.append(f'{name:12s} {label:14s} {str(vx):>28s} {str(vy):>28s}  {"ok" if ok else "OUT OF TOLERANCE"}')
             if not ok:
                 problems.append(f'{name} {label}: {vx} vs {vy}')
-        for key in ('exit', 'mode', 'processing_dpi', 'scale_source', 'scale_verified'):
+        for key in ('input_sha256', 'exit', 'mode', 'processing_dpi', 'scale_source', 'scale_verified'):
             check(key, x.get(key) == y.get(key), x.get(key), y.get(key))
         ex, ey = x.get('entities') or 0, y.get('entities') or 0
         check('entities', abs(ex - ey) <= TOL['entities_rel'] * max(ex, ey, 1), ex, ey)

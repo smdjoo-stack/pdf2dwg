@@ -10,7 +10,34 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 
 **결과물은 '따라 그린 초안'입니다.** 스캔 도면에서는 선과 글자를 상당 부분 되살리지만, 방 이름·치수·축척은 사람이 확인하고 고쳐야 합니다. 아래 "실측 한계"를 먼저 읽어 주세요.
 
-**시험 범위:** 실제로 실행해 본 곳은 macOS 27(Apple Silicon)뿐입니다. Windows용 파일(`install.bat`, `install.ps1`, `pdf2dwg.bat`)과 Windows 경로 처리는 **아직 Windows에서 한 번도 실행하지 않았습니다.** GitHub의 Windows 실행기에서 돌릴 작업 파일(`.github/workflows/windows.yml`)만 준비해 두었습니다. AutoCAD 연동도 **시험하지 않았습니다**(이 도구를 만든 Mac에도, GitHub 실행기에도 AutoCAD가 없습니다). Linux도 시험하지 않았습니다.
+**시험 범위:**
+
+- **시험함:** macOS 27(Apple Silicon)에서 직접 실행했습니다. GitHub의 Windows 실행기(windows-latest)와 macOS 실행기(macos-latest)에서도 매번 실행합니다. 두 실행기는 같은 입력 5개(데모 스캔, 벡터 데모, 데모를 124·248·372 dpi로 찍은 이미지)를 변환합니다. 결과가 정해 둔 허용 범위 안에서 같아야 통과합니다. Windows 실행기에서는 설치 파일 `install.bat`(Tesseract 고정 버전 설치 포함), 릴리스 zip을 새 사용자 폴더에 설치하는 과정, 한글·공백이 들어간 출력 폴더도 확인합니다. 실행 기록은 아래 "Windows 판 변경 내역"에 있습니다.
+- **시험하지 않음:**
+  - **AutoCAD 연동 전부.** `accoreconsole`로 DWG 저장하기, `PDF2DWG`·`PDF2DWGSCALE` 명령, AutoCAD에서 맑은 고딕으로 한글이 보이는지가 여기에 들어갑니다. 이 도구를 만든 Mac에도, GitHub 실행기에도 AutoCAD가 없습니다.
+  - **사람이 쓰는 실제 Windows PC.** 사용자 계정 컨트롤(UAC) 허락 창, 회사 보안 프로그램 같은 환경이 여기에 들어갑니다.
+  - **Linux.**
+
+### Windows 판 변경 내역 (2026-12-24)
+
+다른 컴퓨터(Windows + AutoCAD)에서 변환하면 "선이 빠지거나 지저분하고, 한글이 깨지거나 없고, 크기·축척이 다르다"는 문제가 보고되었습니다. 원인으로 확인했거나 가능성이 큰 것을 고쳤습니다.
+
+| 문제 | 원인 | 고친 것 |
+|---|---|---|
+| 한글이 깨짐 | 글자 스타일 글꼴이 `NotoSansCJK-Regular.ttc`였는데, 이 글꼴은 Windows에 없습니다. 벡터 PDF의 글자는 한글을 그리지 못하는 `Standard` 스타일에 들어갔습니다. | 모든 글자를 `PDF_OCR` 스타일에 넣고, 그 글꼴을 Windows 기본 한글 글꼴인 맑은 고딕(`malgun.ttf`)으로 바꿨습니다(`--text-font`로 바꿀 수 있음). AutoCAD가 DWG를 저장할 때는 `Standard` 스타일도 맑은 고딕이 되게 템플릿을 자동으로 켭니다. **AutoCAD 화면에서는 확인하지 못했습니다.** |
+| 한글·치수 글자가 없음, 선이 지저분함 | 예전 `install.bat`은 Tesseract OCR을 설치하지 않았습니다. 사용자가 따로 깐 버전(또는 미설치)에 따라 글자 인식이 달라졌습니다. 글자를 못 읽으면 글자 획이 선으로 남습니다. | `install.bat`이 공식 Tesseract 5.5.6(SHA-256 확인)을 `%LOCALAPPDATA%\pdf2dwg\tesseract`에 설치하고, 변환기는 이 고정본을 먼저 씁니다. |
+| 크기·축척이 틀림 | OCR이 치수를 못 읽으면 1:100 종이라고 **조용히 가정**했습니다. | 이제는 멈추고 이유를 알려 줍니다(종료 코드 4). `--paper-scale`이나 `--mm-per-pixel`로 축척을 주거나, `--allow-unverified-scale`로 가정한 축척 그대로 쓰게 할 수 있습니다. AutoCAD 명령 `PDF2DWG`는 이 경우 도면을 연 뒤 `PDF2DWGSCALE`(두 점을 찍고 실제 길이 입력)로 고치라고 알립니다. |
+| 컴퓨터마다 결과 비교가 어려움 | 어떤 환경에서 만들었는지 기록이 없었습니다. | 결과 JSON의 `environment`에 운영체제, Python과 패키지 버전, PDFium, Tesseract 경로와 버전, OCR 모델 SHA-256, 쓸 수 있는 DWG 변환기, 변환기 파일 SHA-256을 적습니다. 페이지마다 처리 dpi, dpi를 정한 근거, PDF 안 스캔 이미지의 해상도(ppi)도 적습니다. |
+
+품질 개선 시도와 측정 결과(도면 11장으로 측정, 자세한 표는 아래 "실측 한계"와 저장소 밖 BENCH.md):
+
+- **원본 해상도 점검:** PDF 안 스캔 이미지의 ppi를 재고, 200 ppi 미만이면 "300 ppi 이상으로 다시 스캔하라"는 경고를 보여 줍니다. 경고는 화면과 JSON에 함께 남습니다. 이 점검은 **채택**했습니다. ppi에 따라 처리 dpi를 자동으로 고르는 기능(187 ppi 이상이면 372 dpi)은 **채택하지 않았습니다**. 선 일치도는 조금 올랐지만(F1@100 +0.002~+0.007) 방 이름 인식이 줄었습니다(10→6, 9→6, 8→5개/16). 그래서 기본 처리 dpi는 248 그대로입니다.
+- **AutoCAD일 때 한글 글꼴 템플릿 자동 켜기:** **채택**했습니다. 글꼴은 맑은 고딕입니다. AutoCAD에서는 시험하지 않았습니다.
+- **정밀 OCR 모델(tessdata_best):** **채택하지 않았습니다**. 실제 스캔에서 치수 인식이 16개에서 14개로 줄었고, 종합 점수도 0.432에서 0.415로 내려갔습니다. 처리 시간은 약 1.8배 늘었습니다. 합성 도면 4장에서는 3장이 오르고 1장이 내려갔습니다.
+- **축척을 못 잴 때 조용히 넘어가지 않기:** **채택**했습니다(위 표).
+- **AI 화질 향상(Real-ESRGAN ncnn, BSD-3-Clause):** **채택하지 않았습니다**. 실제 스캔에서 선 F1은 조금 올랐지만(0.503→0.519) 방 이름은 1개에서 0개로, 치수는 16개에서 15개로 줄었습니다. 망가뜨린 시험 도면에서는 OCR이 **틀린 축척**(정답 대비 약 80% 차이)을 찾아냈습니다. 그래서 `--enhance` 옵션은 넣지 않았습니다.
+
+이 저장소에 있는 도구로는 PDF 자체의 화질을 올릴 수 없습니다. 결과를 좋게 하는 가장 확실한 방법은 **원본을 300 ppi 이상으로 다시 스캔**하는 것입니다. 실험에서 124→300 dpi 원본일 때 선 F1이 0.04 올랐습니다(아래 3번 표).
 
 ### 하는 일
 
@@ -19,7 +46,7 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 - 스캔 PDF·이미지: 기울기 보정 → 이진화 → 선 검출과 골격화 → 선/폴리라인으로 변환합니다. Tesseract OCR(한국어+영어)로 글자와 숫자를 읽어 편집 가능한 TEXT로 넣고, 치수 숫자와 치수선 간격이 맞으면 그것으로 축척(mm/픽셀)을 x·y 따로 추정합니다. 휴대폰 사진의 원근 왜곡은 보정하지 않습니다.
 - 레이어: `PDF_VECTOR`, `SCAN_LINE`, `SCAN_CURVE`, `POSSIBLE_WALL_EDGE`(벽 후보, 가설일 뿐), `TEXT`, `DIM_TEXT`, `TITLE_FRAME`.
 - DXF를 ezdxf로 저장·감사(audit)합니다. 그다음 DWG를 만드는데, 쓰는 프로그램의 순서는 **AutoCAD(accoreconsole) → ODA File Converter → LibreDWG**이고, 앞의 것이 실패하면 다음 것을 씁니다. 셋 다 없으면 DXF만 만들고 그 사실을 알립니다. 만든 DWG는 다시 DXF로 풀어 개체 수와 감사 결과를 확인합니다(DWG를 읽을 프로그램이 없으면 파일 머리글만 확인). 확인 결과는 함께 나오는 JSON에 기록됩니다.
-- `--template`로 기존 DXF/DWG의 레이어·글꼴 스타일·치수 스타일과 이름이 `TITLE_FRAME`/`SHEET_BORDER`인 도곽만 가져올 수 있습니다. 템플릿의 도형(모델 공간)은 절대 가져오지 않습니다. `--template korean-autocad`를 주면 한국어 AutoCAD용 글꼴 스타일을 넣습니다. 이 템플릿은 기본으로 꺼져 있습니다(켜는 방법은 아래 "AutoCAD 사용자" 참고).
+- `--template`로 기존 DXF/DWG의 레이어·글꼴 스타일·치수 스타일과 이름이 `TITLE_FRAME`/`SHEET_BORDER`인 도곽만 가져올 수 있습니다. 템플릿의 도형(모델 공간)은 절대 가져오지 않습니다. `--template korean-autocad`를 주면 `Standard` 스타일도 한글 글꼴(기본 맑은 고딕)로 바꿉니다. AutoCAD가 DWG를 저장할 때는 이 템플릿이 자동으로 켜집니다(`--no-auto-template`로 끔).
 - PDF는 기본으로 `pdfium`(pypdfium2, 패키지 메타데이터상 BSD-3-Clause·Apache-2.0)으로 읽습니다. `pymupdf`(AGPL-3.0)는 따로 설치해야 쓸 수 있는 선택 사항입니다. 기본 설치에는 AGPL 패키지가 없습니다. 아래 "PDF 라이브러리 선택"을 보세요.
 
 ### 실측 한계 (실제 스캔 평면도 1장으로 측정)
@@ -110,28 +137,29 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 | 필요한 것 | 용도 | Windows | macOS | Linux (시험 안 함) |
 |---|---|---|---|---|
 | Python 3.10–3.14 (macOS는 3.11–3.14) | 실행 환경 | https://www.python.org/downloads/windows/ | `brew install python` 또는 python.org | 배포판 패키지 + `python3-venv` |
-| Tesseract OCR | 스캔 글자 읽기 (`--no-ocr`이면 불필요) | `winget install --id UB-Mannheim.TesseractOCR` 또는 `choco install tesseract` 또는 https://github.com/UB-Mannheim/tesseract/wiki | `brew install tesseract` | `sudo apt install tesseract-ocr` |
+| Tesseract OCR | 스캔 글자 읽기 (`--no-ocr`이면 불필요) | **직접 설치할 필요 없음.** `install.bat`이 공식 배포본 5.5.6을 내려받아 SHA-256을 확인한 뒤 `%LOCALAPPDATA%\pdf2dwg\tesseract`에 설치합니다(Windows가 허락을 물을 수 있음). 건너뛰려면 `install.bat -NoTesseract` | `brew install tesseract` | `sudo apt install tesseract-ocr` |
 | DWG 변환기 하나 (없으면 DXF만) | DWG 만들기 | AutoCAD(있으면 자동 사용) 또는 ODA File Converter(`winget install --id ODA.ODAFileConverter` 또는 https://www.opendesign.com/guestfiles/oda_file_converter) 또는 LibreDWG Windows 압축본(https://github.com/LibreDWG/libredwg/releases, 압축을 푼 폴더를 PATH에 추가) | ODA File Converter(.dmg/.pkg) 또는 `brew install libredwg` | ODA File Converter(.deb/.rpm) 또는 LibreDWG 소스 빌드(Debian·Ubuntu 패키지는 찾지 못함) |
 | uv (선택) | 있으면 설치에 사용, 없으면 `python -m venv` + pip | | | |
 
 - Tesseract의 OCR 모델(한국어·영어)은 따로 받을 필요 없습니다. `--setup`이 SHA-256을 확인하며 내려받습니다.
 - ODA File Converter는 무료로 받을 수 있지만 공개 소스가 아닌 독점 소프트웨어입니다. 이 저장소에 포함하지 않으며, 쓰기 전에 ODA의 이용 조건을 읽어 보세요.
-- 찾는 위치: Tesseract는 PATH와 `C:\Program Files\Tesseract-OCR\`, ODA는 PATH, macOS `/Applications/ODAFileConverter.app`, Windows `C:\Program Files\ODA\ODAFileConverter*\`(Windows 설치 폴더 이름은 확인하지 못했습니다. 다르면 그 폴더를 PATH에 넣으세요), Linux `/usr/bin/ODAFileConverter`와 `/opt/ODAFileConverter*/`. AutoCAD는 `C:\Program Files\Autodesk\AutoCAD 20xx\accoreconsole.exe` 중 가장 새 버전입니다.
+- 찾는 위치: Tesseract는 환경 변수 `PDF2DWG_TESSERACT`, 고정 설치본(`%LOCALAPPDATA%\pdf2dwg\tesseract`, macOS·Linux는 `~/.cache/pdf2dwg/tesseract`), PATH, `C:\Program Files\Tesseract-OCR\` 순서입니다. ODA는 PATH, macOS `/Applications/ODAFileConverter.app`, Windows `C:\Program Files\ODA\ODAFileConverter*\`(Windows 설치 폴더 이름은 확인하지 못했습니다. 다르면 그 폴더를 PATH에 넣으세요), Linux `/usr/bin/ODAFileConverter`와 `/opt/ODAFileConverter*/`. AutoCAD는 `C:\Program Files\Autodesk\AutoCAD 20xx\accoreconsole.exe` 중 가장 새 버전입니다.
 
-### 설치 — Windows (시험하지 않음)
+### 설치 — Windows (GitHub Windows 실행기에서 시험함. 실제 PC와 AutoCAD는 시험 안 함)
 
 1. Python 3.10–3.14를 python.org에서 설치합니다. 설치 화면에서 "py launcher"를 켜 두거나 "Add python.exe to PATH"를 체크하세요.
-2. Tesseract OCR을 설치합니다(위 표의 명령 중 하나). 기본 폴더 `C:\Program Files\Tesseract-OCR`에 설치하면 자동으로 찾습니다.
+2. Tesseract는 따로 설치하지 않아도 됩니다. 4단계의 `install.bat`이 고정 버전을 설치합니다.
 3. DWG 변환기를 하나 설치합니다. AutoCAD가 이미 있으면 건너뛰어도 됩니다. ODA File Converter를 쓰려면 위 표의 명령이나 다운로드 페이지를 이용하세요.
 4. 이 저장소를 받아(zip 압축 풀기 또는 `git clone`) 폴더 안의 `install.bat`을 더블클릭합니다. 설치 스크립트가 하는 일은 다음과 같습니다.
    - Python을 찾습니다.
    - 변환기를 `%LOCALAPPDATA%\pdf2dwg\app`에 복사합니다.
+   - Tesseract 5.5.6 공식 설치 파일을 내려받아 SHA-256을 확인하고 `%LOCALAPPDATA%\pdf2dwg\tesseract`에 설치합니다. 인터넷이 없는 PC라면 같은 파일(`tesseract-ocr-w64-setup-5.5.6.20261219.exe`)을 `install.bat` 옆 `third_party` 폴더에 넣어 두면 그것을 씁니다.
    - `%LOCALAPPDATA%\pdf2dwg\venv`에 가상환경을 만들고, 버전이 고정된 패키지를 설치하고, OCR 모델을 내려받습니다. PyMuPDF(AGPL-3.0)는 설치하지 않습니다. 선택 라이브러리까지 넣으려면 명령 프롬프트에서 `install.bat -WithPyMuPDF`를 실행합니다.
    - 마지막에 항목마다 `[OK]` 또는 `[MISSING]`과 설치 방법을 출력합니다.
 5. `[MISSING]`으로 나온 것을 설치한 뒤, 확인만 다시 하려면 `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" --check`를 실행합니다.
 6. 변환: `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "C:\도면\평면도 1.pdf" --out-dir "C:\도면\출력"`. 저장소 폴더 안의 `pdf2dwg.bat`도 똑같이 쓸 수 있습니다.
 
-지우려면 `%LOCALAPPDATA%\pdf2dwg` 폴더를 삭제하세요. 한글·공백이 들어간 경로는 Python 안에서 처리하고, 외부 프로그램에는 셸을 거치지 않고 인자 목록으로 넘깁니다. 스캔 이미지는 Tesseract에 파일 경로가 아니라 표준 입력으로 넘깁니다. 출력 폴더 경로에 ASCII가 아닌 글자가 있으면 중간 파일은 ASCII 경로의 작업 폴더에 만듭니다. 모두 Windows에서 아직 확인하지 않았습니다.
+지우려면 `%LOCALAPPDATA%\pdf2dwg` 폴더를 삭제하세요. 한글·공백이 들어간 경로는 Python 안에서 처리하고, 외부 프로그램에는 셸을 거치지 않고 인자 목록으로 넘깁니다. 스캔 이미지는 Tesseract에 파일 경로가 아니라 표준 입력으로 넘깁니다. 출력 폴더 경로에 ASCII가 아닌 글자가 있으면 중간 파일은 ASCII 경로의 작업 폴더에 만듭니다. GitHub Windows 실행기에서 `out 한글 폴더`로 변환이 되는 것을 확인했습니다.
 
 ### 설치 — macOS (시험함) / Linux (시험 안 함)
 
@@ -176,6 +204,7 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 - 1: 변환 오류. DWG 변환기가 모두 실패한 경우도 여기에 들어가며, 이때도 DXF와 JSON은 남습니다.
 - 2: 잘못된 옵션 또는 필요한 도구 없음
 - 3: `--setup`을 아직 하지 않음
+- 4: 스캔의 축척을 재지 못함. 기본은 아무 파일도 쓰지 않고 멈춥니다. `--allow-unverified-scale`을 주면 1:100 종이라고 가정한 도면을 쓰고 4로 끝납니다.
 
 주요 옵션:
 
@@ -184,12 +213,14 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 | `--page N` | N번째 페이지만 (1부터) |
 | `--mode auto/raster/vector` | 벡터·스캔 판단을 직접 지정 |
 | `--pdf-backend pdfium/pymupdf` | PDF를 읽는 라이브러리 (기본 pdfium. pymupdf는 `--setup --with-pymupdf`로 설치한 뒤에만) |
-| `--paper-scale 100` | 축척 분모(1:100이면 100). 벡터는 기본 1, 스캔은 OCR 실패 시 100을 **검증되지 않은 기본값**으로 씀 |
+| `--paper-scale 100` | 축척 분모(1:100이면 100). 벡터는 기본 1. 스캔은 OCR이 축척을 못 잴 때 이 값을 씀(주지 않으면 멈춤, 종료 코드 4) |
+| `--allow-unverified-scale` | 스캔 축척을 못 잴 때 멈추지 말고 1:100으로 가정해 쓰기(종료 코드 4, JSON `scale_verified: false`) |
 | `--mm-per-pixel X` | 스캔 축척을 직접 측정했을 때 (`--dpi` 기준) |
-| `--dpi 124/186/248/300/372` | PDF 스캔 처리 해상도, 기본 248. 이미지 파일은 원래 픽셀 그대로 쓰고, 이미지에 DPI 정보가 있으면 그 값을, 없으면 이 값을 씀 |
+| `--dpi 124/186/248/300/372` | PDF 스캔 처리 해상도, 기본 248. 이미지 파일은 원래 픽셀 그대로 쓰고, 이미지에 DPI 정보가 있으면 그 값을, 없으면 이 값을 씀. PDF 안 스캔 해상도가 200 ppi 미만이면 경고 |
 | `--lang kor+eng` | OCR 언어 |
 | `--no-ocr` | OCR 끄기 (글자와 OCR 축척 추정도 빠짐) |
-| `--template 설정.dxf` / `--template korean-autocad` | 레이어·스타일·도곽만 가져오기 / 한국어 AutoCAD 글꼴 스타일(기본 꺼짐) |
+| `--template 설정.dxf` / `--template korean-autocad` | 레이어·스타일·도곽만 가져오기 / `Standard` 스타일도 한글 글꼴로(AutoCAD가 DWG를 쓸 때 자동, `--no-auto-template`로 끔) |
+| `--text-font 글꼴` | 변환한 글자의 글꼴(기본 `malgun.ttf`) |
 | `--dwg-engine auto/autocad/oda/libredwg/none` | DWG 변환기 선택. auto는 AutoCAD → ODA → LibreDWG 순, none은 DXF만 |
 | `--stem 이름` | 결과 파일 이름 |
 
@@ -233,13 +264,13 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 - 벡터 PDF는 AutoCAD의 `PDFIMPORT`를 먼저 쓰세요. Autodesk 문서는 PDFIMPORT가 PDF의 도형·채우기·래스터 이미지·TrueType 글자를 가져온다고 설명합니다.
 - 스캔한 PDF나 사진은 이 도구를 쓰세요. 같은 문서에 PDF 안의 래스터 이미지는 가져오지만 "래스터를 벡터로 바꾸는 기능은 지원하지 않는다"고 적혀 있습니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-1202CC8A-364F-4E93-8E86-6F476CD83C72.htm).
 
-**한국어 글꼴 템플릿 (기본 꺼짐).** 켜면 `Standard`와 `PDF_OCR` 글꼴 스타일을 SHX 글꼴 `romans.shx` + 큰 글꼴 `whgtxt.shx`로 바꿉니다. 켜지 않으면 적용되지 않습니다.
+**한글 글꼴.** 변환한 글자는 모두 `PDF_OCR` 스타일이고, 그 글꼴은 맑은 고딕(`malgun.ttf`)입니다. 맑은 고딕은 Windows Vista부터 기본으로 들어 있는 한글 글꼴입니다. 한국어 글꼴 템플릿(`--template korean-autocad`)은 `Standard` 스타일도 같은 글꼴로 바꿔서, 나중에 AutoCAD에서 직접 입력하는 글자도 한글이 보이게 합니다.
 
-- 명령줄 변환에서 켜기: `--template korean-autocad`를 붙입니다.
-- AutoCAD 명령에서 켜기: 명령줄에 `(setq pdf2dwg:korean-template T)`를 입력한 뒤 `PDF2DWG`를 실행합니다. 끄려면 `(setq pdf2dwg:korean-template nil)`. 늘 켜 두려면 그 줄을 `acaddoc.lsp`(LT는 `acadltdoc.lsp`)에 넣습니다. `pdf2dwg.lsp`는 이미 정해 둔 값을 덮어쓰지 않습니다.
+- AutoCAD가 DWG를 저장할 때는 이 템플릿이 **자동으로 켜집니다**(`--no-auto-template`로 끔). `PDF2DWG` 명령도 기본으로 켭니다. 끄려면 명령줄에 `(setq pdf2dwg:korean-template nil)`을 입력합니다. `pdf2dwg.lsp`는 이미 정해 둔 값을 덮어쓰지 않습니다.
+- SHX 글꼴을 쓰려면 `--korean-font romans.shx --korean-bigfont whgtxt.shx`처럼 줍니다. `whgtxt.shx`는 Autodesk 문서의 한국어 큰 글꼴 목록(whgdtxt.shx, whgtxt.shx, whtgtxt.shx, whtmtxt.shx)에 있습니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-CBC3F683-06F3-4B9C-8747-D01F3C262956.htm). 이 DXF의 유니코드 한글을 SHX 큰 글꼴이 제대로 보여 주는지는 **확인 안 됨**입니다.
+- 예전 기본값(`NotoSansCJK-Regular.ttc`, 템플릿은 `romans.shx` + `whgtxt.shx`, 기본 꺼짐)은 Windows에 없는 글꼴이었습니다. 이것이 "한글이 깨진다"는 문제의 원인일 가능성이 큽니다.
 
-- `whgtxt.shx`는 Autodesk 문서의 한국어 큰 글꼴 목록(whgdtxt.shx, whgtxt.shx, whtgtxt.shx, whtmtxt.shx)에 있습니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-CBC3F683-06F3-4B9C-8747-D01F3C262956.htm).
-- 한국어판 AutoCAD가 기본으로 쓰는 SHX 글꼴과 큰 글꼴은 **확인 안 됨**입니다. 그래서 두 이름은 설정값입니다. `--korean-font`, `--korean-bigfont` 옵션이나 `scripts/pdf2dwg.py` 맨 위의 `KOREAN_AUTOCAD_FONT`, `KOREAN_AUTOCAD_BIGFONT`로 바꾸세요.
+**축척을 못 잰 도면 고치기 (`PDF2DWGSCALE`).** `PDF2DWG` 명령은 변환기에 `--allow-unverified-scale`을 넘깁니다. 그래서 OCR이 축척을 못 재도 1:100으로 가정한 도면이 열리고, 축척을 고치라는 안내가 뜹니다. 열린 도면에서 `PDF2DWGSCALE`을 입력한 뒤 실제 길이를 아는 두 점(예: 치수선의 양 끝)을 찍고, 그 실제 길이를 mm로 입력합니다. 그러면 모델 공간 전체를 첫 점을 기준으로 확대·축소합니다. **AutoCAD에서는 시험하지 않았습니다.**
 
 **직접 해 볼 5단계 시험 (Windows + AutoCAD).**
 
@@ -247,7 +278,8 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 2. 명령 프롬프트에서 `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "<저장소>\demo\plan.pdf" --out-dir "%TEMP%\p2d 시험" --dwg-engine autocad`를 실행합니다. 종료 코드 0, `plan.dwg` 생성, `plan.json`의 `dwg_reopen.exporter`가 `autocad`, `header`가 `AC1024`인지 확인합니다. 실패하면 화면 출력과 JSON을 보관합니다.
 3. AutoCAD에서 `APPLOAD`로 `%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.lsp`를 불러와 "PDF2DWG loaded" 메시지가 나오는지 봅니다.
 4. `PDF2DWG` → `demo\plan.pdf` 선택 → 잠시 뒤 도면이 열리고 벽 선과 STUDIO·LIBRARY·OFFICE, 9600·7200 글자가 보이는지, PDF 옆에 `plan_pdf2dwg_<시각>` 폴더와 `pdf2dwg-exit.txt`(내용 0)가 생겼는지 확인합니다.
-5. 명령줄에 `(setq pdf2dwg:korean-template T)`를 입력한 뒤, 이름에 한글과 공백이 있는 폴더·파일(예: `C:\시험 폴더\평면 도.pdf`)로 `PDF2DWG`를 다시 실행합니다. 열린 도면의 `STYLE`에서 `romans.shx` + `whgtxt.shx`가 보이는지, 한글 글자가 깨지지 않는지 확인합니다. 어느 단계가 실패했는지 알려 주세요.
+5. 이름에 한글과 공백이 있는 폴더·파일(예: `C:\시험 폴더\평면 도.pdf`, 한글 방 이름이 있는 도면)로 `PDF2DWG`를 다시 실행합니다. 열린 도면의 `STYLE`에서 `Standard`와 `PDF_OCR`이 `malgun.ttf`인지, 한글 글자가 깨지지 않는지 확인합니다.
+6. 명령 프롬프트에서 `--no-ocr --allow-unverified-scale`로 변환한 DXF를 열고 `PDF2DWGSCALE`로 치수선 양 끝을 찍어 실제 길이를 넣은 뒤, `DIST`로 다른 치수 하나를 재어 맞는지 봅니다. 어느 단계가 실패했는지 알려 주세요.
 
 ### 데모와 벤치마크 실행
 
@@ -272,15 +304,21 @@ cd bench
   정답 레이어는 `--reference-layer`, 후보 레이어는 `--candidate-layer`, 방 이름 레이어는 `--room-layer`(기본 `ROOM_LABEL`)로 고릅니다. 치수 정답은 정답 DXF의 DIMENSION 개체입니다.
 - `make_controls.py`: 빈 DXF, 이미지만 넣은 DXF, 시드 고정 무작위 선, (`--potrace`) Potrace 변환을 대조군으로 만듭니다.
 - 데모 다시 만들기: `"$PY" demo/generate.py <새 폴더> [--vector-pdf <새 폴더>/plan-vector.pdf]`. PyMuPDF가 필요 없습니다. 같은 기기에서는 PDF 파일이 바이트까지 같게 나왔고, 시험에서는 이미지 픽셀과 DXF 개체를 비교합니다.
-- `.github/workflows/windows.yml`은 위 과정을 GitHub의 windows-latest와 macos-latest에서 돌립니다. Windows 작업에서 확인하는 것은 다음과 같습니다.
-  - Tesseract 설치(Chocolatey), 기본 `install.bat`(PyMuPDF가 없는지, `--pdf-backend pymupdf`가 종료 코드 2로 거부되는지 확인), 그다음 `install.bat -WithPyMuPDF`로 선택 라이브러리를 더하고 한글·공백 출력 폴더로 두 라이브러리 변환, 벡터 데모, 벤치마크.
-  - 결과 DXF·JSON을 실행 결과물(artifact)로 올립니다.
+- `make_controls.py --raster-dpi 124 248 372`: 같은 도면을 그 해상도로 찍은 이미지(`raster-<dpi>.png`)도 만듭니다.
+- `parity.py`: `collect`는 이 PC의 설치로 입력들을 변환·채점해 요약 JSON을 만들고, `compare`는 두 요약을 허용 범위로 비교합니다. 허용 범위와 그 이유는 파일 맨 위에 적혀 있습니다. 개체 수 3%, 선 F1 0.01, OCR 단어 수 15% 또는 6개, 글자·방 이름·치수 1개, 축척 0.5% 이내이고, 처리 dpi·축척 근거·모드는 같아야 합니다.
+- `.github/workflows/windows.yml`은 먼저 Linux 실행기에서 비교용 입력 파일을 한 번만 만들어 두 운영체제에 똑같이 나눠 줍니다. 각 운영체제에서 따로 만들면 데모 PDF의 Helvetica 글자를 운영체제마다 다른 대체 글꼴로 그려 입력부터 달라지기 때문입니다(첫 실행에서 확인). 그다음 windows-latest와 macos-latest에서 돌고, 마지막 `parity` 작업이 두 결과와 입력 파일 SHA-256을 비교합니다. Windows 작업에서 확인하는 것은 다음과 같습니다.
+  - 기본 `install.bat`. 고정 Tesseract가 설치되는지, PyMuPDF가 없는지, `--pdf-backend pymupdf`가 종료 코드 2로 거부되는지 확인합니다.
+  - `install.bat -WithPyMuPDF`로 선택 라이브러리를 설치한 뒤 변환합니다.
+  - 한글·공백 출력 폴더로 변환합니다.
+  - `--no-ocr`일 때 종료 코드 4로 멈추고 파일을 쓰지 않는지 확인합니다.
+  - 비교용 입력 5개를 변환하고 채점합니다.
+  - 릴리스 zip을 만들어 새 사용자 폴더에 설치한 뒤 데모를 변환합니다.
+  - macOS 작업도 같은 입력을 변환하고 같은 zip을 만듭니다. 두 zip의 SHA-256이 같아야 통과합니다.
   - ODA File Converter는 기본으로 설치하지 않으므로 "DWG writer not available in CI"로 기록됩니다. 수동 실행 때 `try_oda`를 켜면 winget 설치를 시도하는데, 이는 ODA 패키지 약관 동의를 대신하는 것이므로 기본값은 꺼짐입니다.
-  - 이 작업 파일도 아직 실행해 보지 않았습니다.
 
 ### 라이선스
 
-MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없습니다. 선택 사항인 PyMuPDF(AGPL-3.0 또는 Artifex 상용 라이선스)는 `--setup --with-pymupdf`(Windows: `install.bat -WithPyMuPDF`)로 직접 켤 때만 설치되며, 그 경우 PyMuPDF의 라이선스 조건을 따릅니다. 사용하는 외부 소프트웨어와 그 라이선스는 `THIRD_PARTY.md`를 보세요. 이 저장소에는 외부 바이너리·모델 파일이 들어 있지 않습니다.
+MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없습니다. 선택 사항인 PyMuPDF(AGPL-3.0 또는 Artifex 상용 라이선스)는 `--setup --with-pymupdf`(Windows: `install.bat -WithPyMuPDF`)로 직접 켤 때만 설치되며, 그 경우 PyMuPDF의 라이선스 조건을 따릅니다. 사용하는 외부 소프트웨어와 그 라이선스는 `THIRD_PARTY.md`를 보세요. 이 저장소와 릴리스 zip에는 외부 바이너리·모델 파일이 들어 있지 않습니다. Tesseract 설치 파일은 GPL·LGPL 구성요소를 포함하므로 zip에 넣지 않고, `install.bat`이 공식 배포처에서 내려받아 SHA-256을 확인합니다.
 
 ---
 
@@ -290,7 +328,34 @@ A local tool that turns PDF drawings (vector PDFs or scanned floor plans) and pl
 
 **The output is a traced draft.** On scans it recovers much of the linework and some text, but room names, dimensions and scale must be checked and corrected by a person. Please read "Measured limits" first.
 
-**What was tested:** only macOS 27 (Apple Silicon) was actually run. The Windows files (`install.bat`, `install.ps1`, `pdf2dwg.bat`) and the Windows path handling have **not been run on Windows yet**; a workflow for GitHub's Windows runner (`.github/workflows/windows.yml`) is prepared for that. The AutoCAD integration is **untested** (there is no AutoCAD on the build Mac or on GitHub runners). Linux is untested.
+**What was tested:**
+
+- **Tested:** run by hand on macOS 27 (Apple Silicon), and on every push on GitHub's Windows runner (windows-latest) and macOS runner (macos-latest). Both runners convert the same five inputs: the demo scan, the vector demo, and the demo sheet rendered at 124, 248 and 372 dpi. The run passes only if the results agree within stated tolerances. The Windows runner also tests `install.bat` (including the pinned Tesseract install), installing the release zip into a fresh user profile, and an output folder whose name has Korean letters and spaces. The runs are listed under "Windows release changes".
+- **Not tested:**
+  - **The whole AutoCAD integration.** This covers saving DWG through `accoreconsole`, the `PDF2DWG` and `PDF2DWGSCALE` commands, and whether AutoCAD shows Hangul in Malgun Gothic. There is no AutoCAD on the build Mac or on GitHub runners.
+  - **A real Windows desktop PC.** This covers the User Account Control prompt and company security software.
+  - **Linux.**
+
+### Windows release changes (2026-12-24)
+
+On another computer (Windows + AutoCAD) the output was reported as "lines missing or messy, Korean text broken or missing, size/scale wrong". These are the causes found or judged likely, and what was changed:
+
+| Problem | Cause | Change |
+|---|---|---|
+| Korean text garbled | The text style font was `NotoSansCJK-Regular.ttc`, which Windows does not have. Text from vector PDFs used the `Standard` style, which cannot draw Hangul. | All text now uses the `PDF_OCR` style with Malgun Gothic (`malgun.ttf`), the Korean system font of Windows (change with `--text-font`). When AutoCAD writes the DWG, the Korean template is turned on automatically, so `Standard` gets the same font. **Not checked in AutoCAD itself.** |
+| Korean/dimension text missing, messy lines | The old `install.bat` did not install Tesseract OCR. Recognition depended on whatever version the user installed, or failed without one. Unread text stays in the drawing as line strokes. | `install.bat` installs the official Tesseract 5.5.6 (SHA-256 checked) into `%LOCALAPPDATA%\pdf2dwg\tesseract`, and the converter uses that pinned copy first. |
+| Wrong size/scale | When OCR could not read dimensions, the converter **silently assumed** a 1:100 sheet. | It now stops and says why (exit code 4). Give the scale with `--paper-scale` or `--mm-per-pixel`, or accept the assumption with `--allow-unverified-scale`. In that case the AutoCAD command `PDF2DWG` opens the drawing and tells you to run `PDF2DWGSCALE` (pick two points, type their real distance). |
+| Results hard to compare between PCs | Nothing recorded which environment produced a file. | The JSON `environment` block records the OS, Python and package versions, PDFium, Tesseract path and version, OCR model SHA-256, the available DWG writers and the converter's SHA-256. Each page records its processing dpi, why that dpi was used, and the ppi of the scan inside the PDF. |
+
+Quality trials, measured on 11 drawings (full table in "Measured limits" below and in BENCH.md outside the repository):
+
+- **Source resolution check: adopted.** The converter measures the ppi of the scan inside a PDF and warns below 200 ppi ("rescan at 300 ppi or more"). The warning goes to the screen and to the JSON. **Choosing the processing dpi from that ppi was rejected.** The rule was 372 dpi at 187 ppi or more. Line F1@100 rose by 0.002–0.007, but room names fell (10→6, 9→6, 8→5 of 16). The default stays 248 dpi.
+- **Korean font template turned on automatically when AutoCAD writes the DWG: adopted.** The font is Malgun Gothic. This was not tested in AutoCAD.
+- **tessdata_best OCR models: rejected.** On the real scan, dimension values fell from 16 to 14 and the composite score from 0.432 to 0.415, and it ran about 1.8 times slower. On the four synthetic sheets, three rose and one fell.
+- **No silent fallback when the scale cannot be measured: adopted** (table above).
+- **AI upscaling (Real-ESRGAN ncnn, BSD-3-Clause): rejected.** On the real scan, line F1@50 rose (0.503→0.519), but room names fell from 1 to 0 and dimension values from 16 to 15. On the damaged test sheet OCR found a **wrong scale** (about 80% off). No `--enhance` option was added.
+
+Nothing in this repository can raise the quality of the PDF itself. The surest way to better output is to **rescan the original at 300 ppi or more**. In the experiment, a 300 dpi source instead of 124 dpi raised line F1 by 0.04 (table 3 below).
 
 ### What it does
 
@@ -299,7 +364,7 @@ A local tool that turns PDF drawings (vector PDFs or scanned floor plans) and pl
 - Scanned PDFs and images: deskew → binarize → line detection and skeletonization → lines/polylines. Tesseract OCR (Korean + English) reads labels and numbers into editable TEXT. When dimension numbers agree with the spacing of dimension marks, they are used to estimate the scale (mm per pixel) separately in x and y. Perspective distortion in phone photos is not corrected.
 - Layers: `PDF_VECTOR`, `SCAN_LINE`, `SCAN_CURVE`, `POSSIBLE_WALL_EDGE` (a wall-candidate hypothesis only), `TEXT`, `DIM_TEXT`, `TITLE_FRAME`.
 - Saves and audits the DXF with ezdxf, then writes the DWG with the first working writer in the order **AutoCAD (accoreconsole) → ODA File Converter → LibreDWG**. If one fails, the next is tried. With none installed it writes the DXF only and says so. The DWG is decoded back to DXF to check entity count and audit; when no DWG reader is installed, only the file header is checked. The checks are recorded in the accompanying JSON.
-- `--template` copies only layers, text styles, dimension styles and paperspace frames named `TITLE_FRAME`/`SHEET_BORDER` from an existing DXF/DWG. It never imports the template's modelspace geometry. `--template korean-autocad` sets a Korean AutoCAD text style. This template is off by default (how to turn it on: see "AutoCAD users").
+- `--template` copies only layers, text styles, dimension styles and paperspace frames named `TITLE_FRAME`/`SHEET_BORDER` from an existing DXF/DWG. It never imports the template's modelspace geometry. `--template korean-autocad` also gives the `Standard` style a Korean font (Malgun Gothic by default). It is turned on automatically when AutoCAD writes the DWG (`--no-auto-template` turns that off).
 - PDFs are read with `pdfium` by default (pypdfium2, declared BSD-3-Clause and Apache-2.0 in its package metadata). `pymupdf` (AGPL-3.0) is an optional back end that must be installed separately. The default install contains no AGPL package. See "Choosing the PDF library".
 
 ### Measured limits (one real scanned floor plan)
@@ -390,31 +455,32 @@ Results from a fresh temporary HOME, from setup through conversion and benchmark
 | Requirement | Purpose | Windows | macOS | Linux (untested) |
 |---|---|---|---|---|
 | Python 3.10–3.14 (3.11–3.14 on macOS) | runtime | https://www.python.org/downloads/windows/ | `brew install python` or python.org | distribution package + `python3-venv` |
-| Tesseract OCR | reading scan text (not needed with `--no-ocr`) | `winget install --id UB-Mannheim.TesseractOCR` or `choco install tesseract` or https://github.com/UB-Mannheim/tesseract/wiki | `brew install tesseract` | `sudo apt install tesseract-ocr` |
+| Tesseract OCR | reading scan text (not needed with `--no-ocr`) | **Nothing to do.** `install.bat` downloads the official 5.5.6 installer, checks its SHA-256 and installs it into `%LOCALAPPDATA%\pdf2dwg\tesseract` (Windows may ask for permission). Skip with `install.bat -NoTesseract` | `brew install tesseract` | `sudo apt install tesseract-ocr` |
 | One DWG writer (otherwise DXF only) | writing DWG | AutoCAD (used automatically when present), or ODA File Converter (`winget install --id ODA.ODAFileConverter` or https://www.opendesign.com/guestfiles/oda_file_converter), or the LibreDWG Windows zip (https://github.com/LibreDWG/libredwg/releases; add the unzipped folder to PATH) | ODA File Converter (.dmg/.pkg) or `brew install libredwg` | ODA File Converter (.deb/.rpm) or LibreDWG built from source (no Debian/Ubuntu package was found) |
 | uv (optional) | used for setup when present; otherwise `python -m venv` + pip | | | |
 
 - The Tesseract OCR models (Korean, English) need no separate install: `--setup` downloads them and checks their SHA-256.
 - ODA File Converter is a free download but proprietary, not open source. It is not included here; read ODA's terms before use.
 - Lookup locations:
-  - Tesseract: PATH and `C:\Program Files\Tesseract-OCR\`.
+  - Tesseract: the `PDF2DWG_TESSERACT` environment variable, the pinned copy (`%LOCALAPPDATA%\pdf2dwg\tesseract`; macOS/Linux `~/.cache/pdf2dwg/tesseract`), PATH, then `C:\Program Files\Tesseract-OCR\`.
   - ODA: PATH, `/Applications/ODAFileConverter.app` on macOS, `C:\Program Files\ODA\ODAFileConverter*\` on Windows (the actual Windows install folder name was not verified; if yours differs, add it to PATH), and `/usr/bin/ODAFileConverter` or `/opt/ODAFileConverter*/` on Linux.
   - AutoCAD: the newest `C:\Program Files\Autodesk\AutoCAD 20xx\accoreconsole.exe`.
 
-### Install — Windows (untested)
+### Install — Windows (tested on GitHub's Windows runner; not on a real PC, not with AutoCAD)
 
 1. Install Python 3.10–3.14 from python.org. In the installer keep the "py launcher" option or tick "Add python.exe to PATH".
-2. Install Tesseract OCR with one of the commands in the table. The default folder `C:\Program Files\Tesseract-OCR` is found automatically.
+2. Tesseract needs no separate install: `install.bat` in step 4 installs the pinned version.
 3. Install one DWG writer. Skip this if AutoCAD is already installed. For ODA File Converter use the command or download page in the table.
 4. Get this repository (unzip, or `git clone`) and double-click `install.bat` in its folder. The installer does the following:
    - finds Python;
    - copies the converter to `%LOCALAPPDATA%\pdf2dwg\app`;
+   - downloads the official Tesseract 5.5.6 installer, checks its SHA-256 and installs it into `%LOCALAPPDATA%\pdf2dwg\tesseract`. Without internet, put that exact file (`tesseract-ocr-w64-setup-5.5.6.20261219.exe`) into a `third_party` folder next to `install.bat` and it is used instead;
    - creates the environment in `%LOCALAPPDATA%\pdf2dwg\venv`, installs the pinned packages and downloads the OCR models. PyMuPDF (AGPL-3.0) is not installed; to add the optional back end, run `install.bat -WithPyMuPDF` from a command prompt;
    - ends by printing `[OK]` or `[MISSING]` with an install hint for each item.
 5. After installing anything marked `[MISSING]`, re-run only the check with `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" --check`.
 6. Convert: `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "C:\plans\floor plan 1.pdf" --out-dir "C:\plans\output"`. The `pdf2dwg.bat` in the repository folder works the same way.
 
-To uninstall, delete `%LOCALAPPDATA%\pdf2dwg`. Paths with Korean letters or spaces are handled inside Python, and external programs get argument lists without a shell. Scan images reach Tesseract through standard input instead of a file path. When the output folder path is not ASCII-only, intermediate files go to an ASCII-only work folder. None of this has been checked on Windows yet.
+To uninstall, delete `%LOCALAPPDATA%\pdf2dwg`. Paths with Korean letters or spaces are handled inside Python, and external programs get argument lists without a shell. Scan images reach Tesseract through standard input instead of a file path. When the output folder path is not ASCII-only, intermediate files go to an ASCII-only work folder. Conversion into `out 한글 폴더` was checked on GitHub's Windows runner.
 
 ### Install — macOS (tested) / Linux (untested)
 
@@ -459,6 +525,7 @@ Exit codes:
 - 1: conversion error. This includes the case where every DWG writer failed; the DXF and JSON are still written.
 - 2: bad option or missing tool
 - 3: `--setup` not done yet
+- 4: the scale of a scan could not be measured. By default nothing is written. With `--allow-unverified-scale` the drawing is written at an assumed 1:100 sheet scale and the exit code is 4.
 
 Main options:
 
@@ -467,12 +534,14 @@ Main options:
 | `--page N` | Only page N (1-based) |
 | `--mode auto/raster/vector` | Force vector or scan handling |
 | `--pdf-backend pdfium/pymupdf` | PDF library (default pdfium; pymupdf only after `--setup --with-pymupdf`) |
-| `--paper-scale 100` | Scale denominator (100 for 1:100). Vector default 1; for scans, 100 is used as an **unverified fallback** when OCR calibration fails |
+| `--paper-scale 100` | Scale denominator (100 for 1:100). Vector default 1. For scans it is used when OCR cannot measure the scale; without it the converter stops (exit code 4) |
+| `--allow-unverified-scale` | When a scan's scale cannot be measured, write it at an assumed 1:100 instead of stopping (exit code 4, JSON `scale_verified: false`) |
 | `--mm-per-pixel X` | Measured scan calibration at the chosen `--dpi` |
-| `--dpi 124/186/248/300/372` | PDF scan processing resolution, default 248. Image files keep their own pixels and use their DPI tag when present, otherwise this value |
+| `--dpi 124/186/248/300/372` | PDF scan processing resolution, default 248. Image files keep their own pixels and use their DPI tag when present, otherwise this value. Warns when the scan inside the PDF is below 200 ppi |
 | `--lang kor+eng` | OCR languages |
 | `--no-ocr` | Disable OCR (also disables text and OCR scale estimation) |
-| `--template settings.dxf` / `--template korean-autocad` | Import layers, styles and frames only / Korean AutoCAD text style (off by default) |
+| `--template settings.dxf` / `--template korean-autocad` | Import layers, styles and frames only / give the `Standard` style a Korean font too (automatic when AutoCAD writes the DWG; `--no-auto-template` turns it off) |
+| `--text-font FONT` | Font of the converted text (default `malgun.ttf`) |
 | `--dwg-engine auto/autocad/oda/libredwg/none` | DWG writer. auto = AutoCAD → ODA → LibreDWG; none = DXF only |
 | `--stem NAME` | Output file name |
 
@@ -516,13 +585,13 @@ AutoCAD does not respond while it waits. If the converter is not installed, a me
 - For vector PDFs, try AutoCAD's own `PDFIMPORT` first. Autodesk documents that it imports the geometry, fills, raster images and TrueType text of a PDF.
 - For scans and photos, use this tool. The same page says AutoCAD imports a PDF's raster images "but it doesn't support raster-to-vector conversion" (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-1202CC8A-364F-4E93-8E86-6F476CD83C72.htm).
 
-**Korean font template (off by default).** When turned on, it sets the `Standard` and `PDF_OCR` text styles to the SHX font `romans.shx` with the big font `whgtxt.shx`. Nothing is changed unless you turn it on.
+**Korean font.** All converted text uses the `PDF_OCR` style with Malgun Gothic (`malgun.ttf`), the Korean font that every Windows since Vista includes. The Korean font template (`--template korean-autocad`) gives the `Standard` style the same font, so text typed later in AutoCAD also shows Hangul.
 
-- Command line: add `--template korean-autocad`.
-- AutoCAD command: enter `(setq pdf2dwg:korean-template T)` and then run `PDF2DWG`. Turn it off with `(setq pdf2dwg:korean-template nil)`. To keep it on, put that line in `acaddoc.lsp` (LT: `acadltdoc.lsp`); `pdf2dwg.lsp` does not overwrite a value that is already set.
+- When AutoCAD writes the DWG, the template is **turned on automatically** (`--no-auto-template` turns it off). The `PDF2DWG` command also turns it on by default. To turn it off, enter `(setq pdf2dwg:korean-template nil)`. `pdf2dwg.lsp` does not overwrite a value that is already set.
+- To use SHX fonts instead, pass for example `--korean-font romans.shx --korean-bigfont whgtxt.shx`. `whgtxt.shx` is in Autodesk's list of Korean big fonts (whgdtxt.shx, whgtxt.shx, whtgtxt.shx, whtmtxt.shx) (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-CBC3F683-06F3-4B9C-8747-D01F3C262956.htm). Whether an SHX big font shows the Unicode Hangul in this DXF is **unverified**.
+- The old defaults were `NotoSansCJK-Regular.ttc`, and for the template `romans.shx` + `whgtxt.shx`, off by default. That font is not on Windows. This is the likely cause of the "Korean text broken" report.
 
-- `whgtxt.shx` is in Autodesk's list of Korean big fonts (whgdtxt.shx, whgtxt.shx, whtgtxt.shx, whtmtxt.shx) (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-CBC3F683-06F3-4B9C-8747-D01F3C262956.htm).
-- Which SHX font and big font Korean AutoCAD uses by default is **unverified**, so both names are settings. Change them with `--korean-font` and `--korean-bigfont`, or with `KOREAN_AUTOCAD_FONT` and `KOREAN_AUTOCAD_BIGFONT` at the top of `scripts/pdf2dwg.py`.
+**Fixing a drawing whose scale was not measured (`PDF2DWGSCALE`).** The `PDF2DWG` command passes `--allow-unverified-scale` to the converter. So when OCR cannot measure the scale, the drawing still opens at an assumed 1:100, with a message to fix the scale. In the opened drawing type `PDF2DWGSCALE`, pick two points whose real distance you know (for example both ends of a dimension line) and type that distance in mm. Model space is then scaled about the first point. **Not tested in AutoCAD.**
 
 **Five-step manual test (Windows + AutoCAD).**
 
@@ -530,7 +599,8 @@ AutoCAD does not respond while it waits. If the converter is not installed, a me
 2. In a command prompt run `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "<repository>\demo\plan.pdf" --out-dir "%TEMP%\p2d test" --dwg-engine autocad`. Expect exit code 0, a `plan.dwg`, and in `plan.json` `dwg_reopen.exporter` = `autocad` and `header` = `AC1024`. If it fails, keep the console output and the JSON.
 3. In AutoCAD, `APPLOAD` `%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.lsp` and check for the "PDF2DWG loaded" message.
 4. Run `PDF2DWG` and pick `demo\plan.pdf`. After a short wait the drawing should open with the wall lines and the texts STUDIO, LIBRARY, OFFICE, 9600 and 7200. A folder `plan_pdf2dwg_<timestamp>` with `pdf2dwg-exit.txt` (content 0) should appear next to the PDF.
-5. Enter `(setq pdf2dwg:korean-template T)` and run `PDF2DWG` again on a file whose folder and name contain Korean letters and spaces (for example `C:\시험 폴더\평면 도.pdf`). Check that `STYLE` shows `romans.shx` + `whgtxt.shx` and that Korean text is not garbled. Report which step failed.
+5. Run `PDF2DWG` again on a file whose folder and name contain Korean letters and spaces (for example `C:\시험 폴더\평면 도.pdf`, a plan with Korean room names). Check in `STYLE` that `Standard` and `PDF_OCR` use `malgun.ttf`, and that Korean text is not garbled.
+6. Open a DXF converted with `--no-ocr --allow-unverified-scale`, run `PDF2DWGSCALE` on both ends of a dimension line with its real length, then measure another dimension with `DIST`. Report which step failed.
 
 ### Running the demo and benchmark
 
@@ -555,12 +625,18 @@ cd bench
   Choose reference layers with `--reference-layer`, candidate layers with `--candidate-layer`, and room-label layers with `--room-layer` (default `ROOM_LABEL`). Dimension ground truth comes from the DIMENSION entities in the reference.
 - `make_controls.py` builds the controls: empty DXF, image-only DXF, seeded random lines, and (with `--potrace`) a Potrace trace.
 - Regenerate the demo with `"$PY" demo/generate.py <new folder> [--vector-pdf <new folder>/plan-vector.pdf]`. PyMuPDF is not needed. On the same machine the PDFs came out byte-identical; the tests compare image pixels and DXF entities.
-- `.github/workflows/windows.yml` runs this on GitHub's windows-latest and macos-latest. The Windows job does the following:
-  - installs Tesseract (Chocolatey), runs the default `install.bat` (checks that PyMuPDF is absent and that `--pdf-backend pymupdf` is refused with exit code 2), then adds the optional back end with `install.bat -WithPyMuPDF`, converts with both PDF libraries into a Korean folder name with spaces, converts the vector demo and runs the bench;
-  - uploads the DXF and JSON files as artifacts;
-  - does not install ODA File Converter by default, so it records "DWG writer not available in CI". The manual `try_oda` input tries a winget install, which accepts ODA's package terms on your behalf, so it is off by default;
-  - has not been run yet.
+- `make_controls.py --raster-dpi 124 248 372` also writes the sheet rendered at those resolutions (`raster-<dpi>.png`).
+- `parity.py`: `collect` converts and scores the inputs with this PC's install and writes a summary JSON; `compare` checks two summaries against the tolerances written (with reasons) at the top of the file. The tolerances are entities 3%, line F1 0.01, OCR words 15% or 6, text, rooms and dimension values 1, and scale 0.5%. Processing dpi, scale source and mode must be equal.
+- `.github/workflows/windows.yml` first makes the parity inputs once, on a Linux runner, and hands the same files to both systems. Made separately, they would already differ, because PDFium draws the demo PDF's Helvetica text with each system's substitute font (seen on the first run). It then runs on GitHub's windows-latest and macos-latest, and a final `parity` job compares the two results and the input SHA-256. The Windows job does the following:
+  - runs the default `install.bat` and checks that the pinned Tesseract is installed, that PyMuPDF is absent, and that `--pdf-backend pymupdf` is refused with exit code 2;
+  - installs the optional back end with `install.bat -WithPyMuPDF` and converts with it;
+  - converts into a Korean folder name with spaces;
+  - checks that `--no-ocr` stops with exit code 4 and writes no file;
+  - converts and scores the five parity inputs;
+  - builds the release zip, installs it into a fresh user profile and converts the demo.
+  - The macOS job converts the same inputs and builds the same zip. Both zips must have the same SHA-256.
+  - It does not install ODA File Converter by default, so it records "DWG writer not available in CI". The manual `try_oda` input tries a winget install, which accepts ODA's package terms on your behalf, so it is off by default.
 
 ### License
 
-MIT License (`LICENSE`). The default install contains no AGPL package. The optional PyMuPDF back end (AGPL-3.0 or Artifex commercial licence) is installed only when you turn it on with `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), and is then subject to its own licence. For the third-party software used and its licences, see `THIRD_PARTY.md`. This repository contains no third-party binaries or model files.
+MIT License (`LICENSE`). The default install contains no AGPL package. The optional PyMuPDF back end (AGPL-3.0 or Artifex commercial licence) is installed only when you turn it on with `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), and is then subject to its own licence. For the third-party software used and its licences, see `THIRD_PARTY.md`. Neither this repository nor the release zip contains third-party binaries or model files. The Tesseract installer includes GPL/LGPL components, so it is not put in the zip: `install.bat` downloads it from the official release and checks its SHA-256.

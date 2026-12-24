@@ -1,6 +1,6 @@
 # Third-party software and data
 
-This repository contains only its own source files and a generated synthetic demo. It bundles **no** third-party code, binaries or model data. Everything below is installed or downloaded on the user's machine, either by `scripts/pdf2dwg.py --setup` (also run by `install.ps1`) or by the user.
+This repository and the Windows release zip contain only this project's own source files and a generated synthetic demo. They bundle **no** third-party code, binaries or model data. Everything below is installed or downloaded on the user's machine, by `scripts/pdf2dwg.py --setup` (also run by `install.ps1`), by `install.ps1` itself (Tesseract on Windows) or by the user.
 
 This project itself is licensed under the MIT License (see `LICENSE`). The default install contains no AGPL-licensed package. PyMuPDF (AGPL-3.0) is an optional back end that is installed only on explicit request (see the note at the end). Whoever distributes or deploys the tool should still check the terms below.
 
@@ -48,11 +48,21 @@ Removed from the earlier package because nothing here imports them: onnxruntime,
 
 The model files are stored in the user cache folder and are never committed to this repository.
 
+## Downloaded and installed by `install.ps1` on Windows (pinned, not bundled)
+
+| Software | Version and source | Licence | Integrity |
+|---|---|---|---|
+| Tesseract OCR for Windows (64-bit installer) | 5.5.6, `tesseract-ocr-w64-setup-5.5.6.20261219.exe` from the official release https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.6 | Tesseract itself: Apache-2.0 (the release's SPDX document, `tesseract-ocr-w64-setup-5.5.6.20261219.spdx.json`, SHA-256 a6c07334b7b1c1ace36bf34e449d35eb6425d49f344f92d506df080050ed9bc7, declares "Apache-2.0"). The installer also contains 47 other components. Their declared licences include MIT, BSD-2/3-Clause, Zlib, ICU and libtiff, and also LGPL-2.1-or-later (for example pango, fribidi, libiconv), LGPL-3.0-or-later/GPL (for example libidn2, libunistring) and "GPL-3.0-or-later AND LGPL-2.1-or-later" (gettext-runtime). | SHA-256 094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8, pinned in `install.ps1` (equal to the digest GitHub reports for the release asset); the file is deleted and nothing is installed on mismatch |
+
+Because of those GPL/LGPL components this project does **not** redistribute the installer: it is downloaded from the official release on the user's PC. Tesseract is called only as an external program (the scan image goes in on standard input); nothing is linked. `install.bat -NoTesseract` skips it.
+
+Tried and **not** shipped: Real-ESRGAN ncnn Vulkan (BSD-3-Clause, release v0.2.5.0) was measured as an optional image-upscaling step and rejected (no bench gain; see README). Nothing of it is in the repository or the zip.
+
 ## Installed by the user (not bundled, not downloaded by this tool)
 
 | Tool | Licence | How it is used |
 |---|---|---|
-| Tesseract OCR (`tesseract` / `tesseract.exe`) | Apache-2.0 (Homebrew formula `tesseract`) | Called as an external program for OCR. Needed unless `--no-ocr` is used. Windows builds are offered by UB Mannheim (winget `UB-Mannheim.TesseractOCR`, Chocolatey `tesseract`); their packaging terms were not reviewed. |
+| Tesseract OCR (`tesseract`) on macOS and Linux | Apache-2.0 (Homebrew formula `tesseract`) | Called as an external program for OCR. Needed unless `--no-ocr` is used. On Windows see the pinned install above; a Tesseract the user installed elsewhere is used only with `-NoTesseract` or when the pinned copy is missing. |
 | AutoCAD (Autodesk) | Proprietary, licensed by Autodesk to the user | Optional. When installed on Windows, its `accoreconsole.exe` is called as an external program to save the DWG. Never bundled. |
 | ODA File Converter (Open Design Alliance) | Proprietary. ODA offers it as a free download from its website; the app shows "(C) 2002-2026, Open Design Alliance". Its licence terms were **not** reviewed for this package. Read ODA's terms before use. | Optional. Called as an external program to write DWG and read it back. Never bundled or redistributed here. The GitHub workflow installs it only when started by hand with `try_oda`. |
 | GNU LibreDWG (`dxf2dwg`, `dwg2dxf`) | GPL-3.0-or-later (Homebrew formula `libredwg`) | Optional. Called only as an external command-line tool to write DWG and to decode it for verification. Not linked or imported. |

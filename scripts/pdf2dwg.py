@@ -1156,11 +1156,11 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
 
 def choose_dpi(args, source_ppi):
     """Processing dpi for a PDF scan page and where it came from. --dpi always wins."""
+    # Choosing 372 dpi for sources of 187 ppi or more was measured and rejected: line F1 rose slightly but room
+    # names fell (bench, win-1224/BENCH.md), so the processing dpi stays 248 unless --dpi is given.
     if args.dpi:
         return args.dpi, 'user --dpi'
-    if source_ppi and min(source_ppi) >= 187:
-        return 372, 'preflight: embedded images >= 187 ppi'
-    return DEFAULT_DPI, 'default' if not source_ppi else 'preflight: embedded images < 187 ppi'
+    return DEFAULT_DPI, 'default'
 
 
 def resolution_check(page_no, source_ppi, warnings):
@@ -1258,8 +1258,8 @@ def main():
                         help='Model-to-paper ratio. Defaults to 1 for vectors, 100 as an unverified scan fallback.')
     parser.add_argument('--mm-per-pixel',type=positive_float,help='Measured raster calibration at --dpi')
     parser.add_argument('--dpi',choices=[124,186,248,300,372],type=int,default=None,
-                        help='PDF scan processing resolution. Default: 372 when the scan inside the PDF has 187 ppi or '
-                        f'more, else {248}. Images keep their own pixels; their DPI tag is used, else this value.')
+                        help='PDF scan processing resolution (default 248). Images keep their own pixels; their DPI tag '
+                        'is used, else this value. The resolution of the scan inside the PDF is measured and reported.')
     parser.add_argument('--allow-unverified-scale',action='store_true',
                         help='When OCR cannot measure the scale and no --paper-scale/--mm-per-pixel is given, still '
                         f'write the drawing at an assumed 1:100 sheet scale (exit code {EXIT_SCALE_UNVERIFIED}) instead of stopping')

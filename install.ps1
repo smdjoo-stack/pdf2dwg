@@ -6,7 +6,7 @@
 #    install.bat -WithPyMuPDF also installs the optional PyMuPDF back end (AGPL-3.0) via --setup --with-pymupdf.
 # 4. installs the pinned Tesseract OCR build (official tesseract-ocr release, SHA-256 checked) into
 #    %LOCALAPPDATA%\pdf2dwg\tesseract, so every PC reads text with the same OCR version (-NoTesseract skips it).
-#    The installer is taken from third_party\ next to this file when the release zip includes it, else downloaded.
+#    It is downloaded from the official release; for an offline install put that exact file in third_party\ here.
 # 5. reports Tesseract and DWG writers (AutoCAD, ODA File Converter, LibreDWG) as OK or MISSING
 # Nothing else is installed outside %LOCALAPPDATA%\pdf2dwg. Uninstall: delete that folder; Tesseract also has
 # an uninstaller in %LOCALAPPDATA%\pdf2dwg\tesseract.

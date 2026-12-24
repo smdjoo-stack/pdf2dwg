@@ -21,7 +21,33 @@ permissions:
   contents: read
 
 jobs:
+  # The parity inputs are made once, here, and handed to both platforms: rendering the vector demo on each
+  # platform would differ already (PDFium draws the PDF's Helvetica with each system's substitute font).
+  inputs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Runtime and parity inputs
+        run: |
+          set -e
+          python scripts/pdf2dwg.py --setup
+          PY="$HOME/.cache/pdf2dwg/venv/bin/python"
+          GEN="$RUNNER_TEMP/gen"
+          "$PY" demo/generate.py "$GEN/demo" --vector-pdf "$GEN/plan-vector.pdf"
+          (cd bench && "$PY" make_controls.py ../demo/reference.dxf "$GEN/plan-vector.pdf" "$GEN/controls" --raster-dpi 124 248 372)
+          mkdir -p "$RUNNER_TEMP/inputs"
+          cp "$GEN/plan-vector.pdf" "$GEN"/controls/raster-*.png "$RUNNER_TEMP/inputs/"
+          (cd "$RUNNER_TEMP/inputs" && sha256sum * | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parity-inputs
+          path: ${{ runner.temp }}/inputs
+
   windows:
+    needs: inputs
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -89,24 +115,43 @@ jobs:
           if ($LASTEXITCODE -notin 0, 1) { throw "check exit $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
 
-      - name: Parity inputs and conversion
+      - uses: actions/download-artifact@v4
+        with:
+          name: parity-inputs
+          path: ${{ runner.temp }}/inputs
+
+      - name: Parity conversion (same input files as macOS)
         shell: pwsh
         run: |
           $py = Join-Path $env:LOCALAPPDATA 'pdf2dwg\venv\Scripts\python.exe'
-          $gen = Join-Path $env:RUNNER_TEMP 'gen'
+          $gen = Join-Path $env:RUNNER_TEMP 'inputs'
           $out = Join-Path $env:RUNNER_TEMP 'artifacts'
-          & $py -X utf8 demo\generate.py $gen --vector-pdf (Join-Path $gen 'plan-vector.pdf')
-          if ($LASTEXITCODE -ne 0) { throw "generate exit $LASTEXITCODE" }
-          Push-Location bench
-          & $py -X utf8 make_controls.py ..\demo\reference.dxf (Join-Path $gen 'plan-vector.pdf') (Join-Path $gen 'controls') --raster-dpi 124 248 372
-          if ($LASTEXITCODE -ne 0) { throw "make_controls exit $LASTEXITCODE" }
-          Pop-Location
           & $py -X utf8 bench\parity.py collect --out (Join-Path $out 'parity') --summary (Join-Path $out 'parity-windows.json') `
             --case "demo=demo\plan.pdf" --case "vector=$gen\plan-vector.pdf|--paper-scale|50" `
-            --case "r124=$gen\controls\raster-124.png" --case "r248=$gen\controls\raster-248.png" `
-            --case "r372=$gen\controls\raster-372.png" -- $py -X utf8 -I scripts\pdf2dwg.py
+            --case "r124=$gen\raster-124.png" --case "r248=$gen\raster-248.png" `
+            --case "r372=$gen\raster-372.png" -- $py -X utf8 -I scripts\pdf2dwg.py
           if ($LASTEXITCODE -ne 0) { throw "parity collect exit $LASTEXITCODE" }
           Copy-Item -Recurse (Join-Path $env:RUNNER_TEMP 'out 한글 폴더') (Join-Path $out 'bat')
+
+      - name: Release zip - build, then install from it into a fresh profile (pinned Tesseract download, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'artifacts'
+          python -X utf8 release\build_zip.py ci (Join-Path $out 'zip')
+          if ($LASTEXITCODE -ne 0) { throw "build_zip exit $LASTEXITCODE" }
+          $x = Join-Path $env:RUNNER_TEMP 'unzipped'
+          Expand-Archive (Join-Path $out 'zip\pdf2dwg-windows-ci.zip') $x
+          $fresh = Join-Path $env:RUNNER_TEMP 'fresh-profile'
+          New-Item -ItemType Directory -Force $fresh | Out-Null
+          $env:LOCALAPPDATA = $fresh
+          $log = Join-Path $out 'zip-install.log'
+          cmd /c "`"$x\pdf2dwg-windows-ci\install.bat`" > `"$log`" 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) { throw "zip install exit $code" }
+          if (-not (Test-Path (Join-Path $fresh 'pdf2dwg\tesseract\tesseract.exe'))) { throw 'no Tesseract in the fresh profile' }
+          & "$x\pdf2dwg-windows-ci\pdf2dwg.bat" "$x\pdf2dwg-windows-ci\demo\plan.pdf" --out-dir (Join-Path $out 'zip-demo')
+          if ($LASTEXITCODE -ne 0) { throw "zip demo convert exit $LASTEXITCODE" }
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -115,6 +160,7 @@ jobs:
           path: ${{ runner.temp }}/artifacts
 
   macos:
+    needs: inputs
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -126,18 +172,22 @@ jobs:
         run: brew install tesseract libredwg && tesseract --version
       - name: Setup (default, no PyMuPDF)
         run: python scripts/pdf2dwg.py --setup
-      - name: Parity inputs and conversion
+      - uses: actions/download-artifact@v4
+        with:
+          name: parity-inputs
+          path: ${{ runner.temp }}/inputs
+      - name: Parity conversion (same input files as Windows)
         run: |
           set -e
           PY="$HOME/.cache/pdf2dwg/venv/bin/python"
-          GEN="$RUNNER_TEMP/gen"
+          GEN="$RUNNER_TEMP/inputs"
           OUT="$RUNNER_TEMP/artifacts"
-          "$PY" demo/generate.py "$GEN" --vector-pdf "$GEN/plan-vector.pdf"
-          (cd bench && "$PY" make_controls.py ../demo/reference.dxf "$GEN/plan-vector.pdf" "$GEN/controls" --raster-dpi 124 248 372)
           "$PY" bench/parity.py collect --out "$OUT/parity" --summary "$OUT/parity-macos.json" \
             --case "demo=demo/plan.pdf" --case "vector=$GEN/plan-vector.pdf|--paper-scale|50" \
-            --case "r124=$GEN/controls/raster-124.png" --case "r248=$GEN/controls/raster-248.png" \
-            --case "r372=$GEN/controls/raster-372.png" -- "$PY" -X utf8 -I scripts/pdf2dwg.py
+            --case "r124=$GEN/raster-124.png" --case "r248=$GEN/raster-248.png" \
+            --case "r372=$GEN/raster-372.png" -- "$PY" -X utf8 -I scripts/pdf2dwg.py
+      - name: Release zip built on macOS (must be byte-identical to the Windows build)
+        run: python3 release/build_zip.py ci "$RUNNER_TEMP/artifacts/zip"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -154,6 +204,10 @@ jobs:
           path: results
       - name: Compare Windows and macOS within the tolerances of bench/parity.py
         run: python3 bench/parity.py compare results/windows-results/parity-windows.json results/macos-results/parity-macos.json --report parity-report.txt
+      - name: Same release zip bytes on both systems
+        run: |
+          cat results/windows-results/zip/*.sha256 results/macos-results/zip/*.sha256 | tee -a parity-report.txt
+          test "$(cut -d' ' -f1 results/windows-results/zip/*.sha256)" = "$(cut -d' ' -f1 results/macos-results/zip/*.sha256)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
