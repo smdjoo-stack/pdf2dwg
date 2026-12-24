@@ -1,0 +1,5 @@
+{
+  "name": "pdf-to-dwg",
+  "version": "0.1.0",
+  "description": "Convert local vector PDFs and scanned floor plans into editable DXF and DWG drafts."
+}

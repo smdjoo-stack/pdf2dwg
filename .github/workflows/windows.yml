@@ -1,0 +1,119 @@
+name: windows-and-macos
+
+# Install, convert the synthetic demo (raster and vector, both PDF back ends) and run the bench.
+# The workflow stores nothing private. ODA File Converter is NOT installed by default: its download is a licence-bound
+# freeware installer, so the default run tests DXF output and records "DWG writer not available in CI".
+# Set try_oda=true when starting the workflow by hand only if you accept ODA's terms for CI use.
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      try_oda:
+        description: 'Try "winget install ODA.ODAFileConverter" (accepts ODA package terms on your behalf)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PDF2DWG_NO_PAUSE: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Tesseract OCR (Chocolatey)
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          Test-Path "$env:ProgramFiles\Tesseract-OCR\tesseract.exe"
+
+      - name: Optional - ODA File Converter (winget)
+        if: ${{ inputs.try_oda == true }}
+        continue-on-error: true
+        shell: pwsh
+        run: winget install --id ODA.ODAFileConverter --silent --accept-package-agreements --accept-source-agreements
+
+      - name: install.bat (runs install.ps1 under Windows PowerShell 5.1)
+        shell: cmd
+        run: install.bat
+
+      - name: Convert demo (Korean folder name with spaces, both PDF back ends)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'out 한글 폴더'
+          foreach ($b in 'pymupdf', 'pdfium') {
+            & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $out $b) --pdf-backend $b
+            if ($LASTEXITCODE -ne 0) { throw "convert $b exit $LASTEXITCODE" }
+          }
+          & .\pdf2dwg.bat --check
+          "check exit $LASTEXITCODE"
+
+      - name: Vector demo + bench
+        shell: pwsh
+        run: |
+          $py = Join-Path $env:LOCALAPPDATA 'pdf2dwg\venv\Scripts\python.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'out 한글 폴더'
+          $gen = Join-Path $env:RUNNER_TEMP 'regenerated'
+          & $py -X utf8 demo\generate.py $gen --vector-pdf (Join-Path $gen 'plan-vector.pdf')
+          if ($LASTEXITCODE -ne 0) { throw "generate exit $LASTEXITCODE" }
+          foreach ($b in 'pymupdf', 'pdfium') {
+            & .\pdf2dwg.bat (Join-Path $gen 'plan-vector.pdf') --out-dir (Join-Path $out "vector-$b") --paper-scale 50 --pdf-backend $b
+            if ($LASTEXITCODE -ne 0) { throw "vector convert $b exit $LASTEXITCODE" }
+          }
+          Push-Location bench
+          foreach ($case in 'pymupdf\plan', 'pdfium\plan', 'vector-pymupdf\plan-vector', 'vector-pdfium\plan-vector') {
+            $name = $case -replace '[\\]', '-'
+            & $py -X utf8 score.py (Join-Path $out "$case.dxf") --reference ..\demo\reference.dxf --evidence (Join-Path $out "score-$name.json")
+            if ($LASTEXITCODE -ne 0) { throw "score $case exit $LASTEXITCODE" }
+          }
+          Pop-Location
+          foreach ($j in Get-ChildItem $out -Recurse -Filter 'plan*.json' | Where-Object { $_.Name -notlike 'score-*' }) {
+            $r = Get-Content $j.FullName -Raw -Encoding utf8 | ConvertFrom-Json
+            if ($r.dwg_reopen.exporter) { "$($j.FullName): DWG written by $($r.dwg_reopen.exporter)" }
+            else { "$($j.FullName): DWG writer not available in CI (DXF only)" }
+          }
+          Copy-Item -Recurse $out (Join-Path $env:RUNNER_TEMP 'artifacts')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-results
+          path: ${{ runner.temp }}/artifacts
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tools
+        run: brew install tesseract libredwg
+      - name: Setup
+        run: python scripts/pdf2dwg.py --setup
+      - name: Convert demo and run bench
+        run: |
+          set -e
+          OUT="$RUNNER_TEMP/out 한글 폴더"
+          PY="$HOME/.cache/pdf2dwg/venv/bin/python"
+          for b in pymupdf pdfium; do
+            python scripts/pdf2dwg.py demo/plan.pdf --out-dir "$OUT/$b" --pdf-backend "$b"
+          done
+          cd bench
+          for b in pymupdf pdfium; do
+            "$PY" score.py "$OUT/$b/plan.dxf" --reference ../demo/reference.dxf --evidence "$OUT/score-$b.json"
+          done
+          mkdir -p "$RUNNER_TEMP/artifacts" && cp -R "$OUT"/. "$RUNNER_TEMP/artifacts/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-results
+          path: ${{ runner.temp }}/artifacts

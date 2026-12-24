@@ -1,0 +1,1249 @@
+#!/usr/bin/env python3
+"""Convert vector PDFs, floor-plan scans and plan images into local, editable DXF and DWG."""
+# The part above the heavy imports runs on the user's own Python (any 3.8+ parses it): it sets up
+# the private runtime, reports missing tools and re-launches this file inside that runtime.
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import csv
+from dataclasses import dataclass
+import glob
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+# Versions whose wheels were checked for every pin below. On macOS the minimum is 3.11: the last scipy
+# release for 3.10 (1.15.3) failed to import on macOS 27 arm64 in testing (dyld error in _spropack).
+SUPPORTED_PYTHON = ((3, 11) if sys.platform == 'darwin' else (3, 10), (3, 14))
+
+
+def cache_root():
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local'
+    else:
+        base = os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache'
+    return (Path(base).expanduser() / 'pdf2dwg').resolve()
+
+
+CACHE_ROOT = cache_root()
+VENV_DIR = CACHE_ROOT / 'venv'
+RUNTIME_PYTHON = VENV_DIR / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+TESSDATA_DIR = CACHE_ROOT / 'tessdata'
+SETUP_MARKER = CACHE_ROOT / '.runtime-v2-ready'
+OCR_MODELS = {
+    'eng': '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2',
+    'kor': '6b85e11d9bbf07863b97b3523b1b112844c43e713df8b66418a081fd1060b3b2',
+}
+# Every pin has a wheel for CPython 3.10-3.14 on Windows x64, macOS arm64/x86_64 and Linux x86_64
+# (checked against PyPI file lists; numpy, scipy and scikit-image need a separate pin for 3.10).
+RUNTIME_DEPS = (
+    'ezdxf==1.4.5', 'lazy-loader==0.6', 'opencv-python==5.1.0.95', 'packaging==26.4',
+    'pillow==12.3.0', 'pymupdf==1.28.2', 'pyparsing==3.3.4', 'pypdfium2==5.16.0',
+    'typing-extensions==4.16.0',
+    'fonttools==4.65.0; python_version < "3.11"', 'fonttools==4.69.1; python_version >= "3.11"',
+    'imageio==2.38.0; python_version < "3.11"', 'imageio==2.39.0; python_version >= "3.11"',
+    'networkx==3.4.2; python_version < "3.11"', 'networkx==3.6.1; python_version == "3.11"',
+    'networkx==3.7; python_version >= "3.12"',
+    'numpy==2.2.6; python_version < "3.11"', 'numpy==2.4.6; python_version >= "3.11"',
+    'scikit-image==0.25.2; python_version < "3.11"', 'scikit-image==0.26.0; python_version >= "3.11"',
+    'scipy==1.15.3; python_version < "3.11"', 'scipy==1.17.1; python_version >= "3.11"',
+    'tifffile==2025.5.10; python_version < "3.11"', 'tifffile==2026.3.3; python_version == "3.11"',
+    'tifffile==2026.12.12; python_version >= "3.12"',
+)
+# Korean AutoCAD text style for --template korean-autocad (also --korean-font / --korean-bigfont).
+# whgtxt.shx is in Autodesk's list of Korean big fonts; which SHX font and big font Korean AutoCAD itself
+# uses by default is UNVERIFIED, so both are settings here. Change them if your installation differs.
+KOREAN_AUTOCAD_FONT = 'romans.shx'
+KOREAN_AUTOCAD_BIGFONT = 'whgtxt.shx'
+# SAVEAS file-format keyword typed by the AutoCAD console script. '2010' appears in Autodesk's documented
+# SAVEAS prompt (macOS 2025 help); the Windows keyword list is UNVERIFIED. 2010 DWG files start with AC1024.
+AUTOCAD_DWG_VERSION = '2010'
+IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp')
+
+
+def supported(version):
+    return SUPPORTED_PYTHON[0] <= tuple(version[:2]) <= SUPPORTED_PYTHON[1]
+
+
+def run_tool(args, timeout=180, stdin=None):
+    """Run an external program from an argument list (no shell) and decode its output as UTF-8."""
+    result = subprocess.run([str(a) for a in args], input=stdin, capture_output=True, timeout=timeout)
+    out = result.stdout.decode('utf-8', 'replace')
+    err = result.stderr.decode('utf-8', 'replace')
+    if result.returncode:
+        raise RuntimeError(f'{Path(str(args[0])).name} exit {result.returncode}: {out}{err}')
+    return out
+
+
+def first_file(*patterns):
+    for pattern in patterns:
+        if not pattern:
+            continue
+        hits = sorted(glob.glob(str(pattern)), key=lambda p: [int(n) for n in re.findall(r'\d+', p)] or [0])
+        for hit in reversed(hits):
+            if Path(hit).is_file():
+                return str(Path(hit))
+    return None
+
+
+def program_dirs():
+    return [os.environ.get(k) for k in ('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)') if os.environ.get(k)]
+
+
+def find_tesseract():
+    found = shutil.which('tesseract')
+    if found or os.name != 'nt':
+        return found
+    local = os.environ.get('LOCALAPPDATA')
+    return first_file(*[Path(d) / 'Tesseract-OCR' / 'tesseract.exe' for d in program_dirs()],
+                      Path(local) / 'Programs' / 'Tesseract-OCR' / 'tesseract.exe' if local else None)
+
+
+def find_oda():
+    found = shutil.which('ODAFileConverter')
+    if found:
+        return found
+    if sys.platform == 'darwin':
+        return first_file('/Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter')
+    if os.name == 'nt':
+        return first_file(*[Path(d) / 'ODA' / 'ODAFileConverter*' / 'ODAFileConverter.exe' for d in program_dirs()])
+    return first_file('/usr/bin/ODAFileConverter', '/opt/ODAFileConverter*/ODAFileConverter')
+
+
+def find_accoreconsole():
+    """AutoCAD's console (full AutoCAD on Windows only). The newest 'AutoCAD 20xx' folder wins."""
+    if os.name != 'nt':
+        return None
+    return shutil.which('accoreconsole') or first_file(
+        *[Path(d) / 'Autodesk' / 'AutoCAD 20*' / 'accoreconsole.exe' for d in program_dirs()])
+
+
+def find_tools():
+    return {'tesseract': find_tesseract(), 'autocad': find_accoreconsole(), 'oda': find_oda(),
+            'dxf2dwg': shutil.which('dxf2dwg'), 'dwg2dxf': shutil.which('dwg2dxf')}
+
+
+def install_hint(tool):
+    if tool == 'tesseract':
+        return {'darwin': 'brew install tesseract',
+                'nt': 'winget install --id UB-Mannheim.TesseractOCR   (or: choco install tesseract; '
+                      'installer: https://github.com/UB-Mannheim/tesseract/wiki)',
+                }.get('nt' if os.name == 'nt' else sys.platform, 'sudo apt install tesseract-ocr')
+    if tool == 'dwg':
+        oda = 'ODA File Converter (free download, not open source): https://www.opendesign.com/guestfiles/oda_file_converter'
+        if os.name == 'nt':
+            return (f'{oda} (or: winget install --id ODA.ODAFileConverter); or AutoCAD (accoreconsole.exe is used '
+                    'automatically); or GNU LibreDWG dxf2dwg.exe + dwg2dxf.exe on PATH: '
+                    'https://github.com/LibreDWG/libredwg/releases')
+        if sys.platform == 'darwin':
+            return f'{oda}; or: brew install libredwg'
+        return (f'{oda} (.deb/.rpm); or GNU LibreDWG dxf2dwg + dwg2dxf built from source: '
+                'https://www.gnu.org/software/libredwg/ (no Debian/Ubuntu package was found)')
+    return ''
+
+
+def check_report(tools=None):
+    """Print what is present and what is missing. Returns True when OCR and a DWG writer are both available."""
+    tools = tools or find_tools()
+    def line(name, value, missing):
+        print(f'  [{"OK" if value else "MISSING"}] {name}: {value or missing}')
+    print('PDF-to-DWG check')
+    line('Python runtime', RUNTIME_PYTHON if RUNTIME_PYTHON.is_file() and SETUP_MARKER.is_file() else None,
+         f'not set up. Run: python "{Path(__file__).resolve()}" --setup')
+    models = [TESSDATA_DIR / f'{lang}.traineddata' for lang in OCR_MODELS]
+    line('OCR models (kor, eng)', TESSDATA_DIR if all(p.is_file() for p in models) else None, 'downloaded by --setup')
+    line('Tesseract OCR', tools['tesseract'], 'install: ' + install_hint('tesseract') + ' (or convert with --no-ocr)')
+    writers = [f'{name}={tools[name]}' for name in ('autocad', 'oda') if tools[name]]
+    if tools['dxf2dwg'] and tools['dwg2dxf']:
+        writers.append(f"libredwg={tools['dxf2dwg']}")
+    line('DWG writer', ', '.join(writers), 'none found, only DXF will be written. Install one of: ' + install_hint('dwg'))
+    return bool(tools['tesseract'] and writers)
+
+
+def runtime_ready():
+    return (SETUP_MARKER.is_file() and RUNTIME_PYTHON.is_file() and
+            all((TESSDATA_DIR / f'{lang}.traineddata').is_file() for lang in OCR_MODELS))
+
+
+@contextmanager
+def setup_lock():
+    CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+    with (CACHE_ROOT / '.setup.lock').open('a+b') as handle:
+        if os.name == 'nt':
+            import msvcrt
+            import time
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+
+def step(args):
+    print('+ ' + ' '.join(str(a) for a in args), flush=True)
+    subprocess.run([str(a) for a in args], check=True)
+
+
+def setup_runtime():
+    import hashlib
+    from urllib.request import urlopen
+
+    with setup_lock():
+        if runtime_ready():
+            print(f'PDF-to-DWG runtime ready: {CACHE_ROOT}')
+            return
+        if VENV_DIR.exists():
+            shutil.rmtree(VENV_DIR)
+        uv = shutil.which('uv')
+        found = '.'.join(map(str, sys.version_info[:3]))
+        if uv:
+            # uv may download a supported Python when the current one is outside the tested range.
+            low = '.'.join(map(str, SUPPORTED_PYTHON[0]))
+            request = sys.executable if supported(sys.version_info) else f'>={low},<3.15'
+            step([uv, 'venv', '--no-config', '--no-project', '--python', request, VENV_DIR])
+            step([uv, 'pip', 'install', '--no-config', '--only-binary', ':all:', '--python', RUNTIME_PYTHON,
+                  *RUNTIME_DEPS])
+        else:
+            if not supported(sys.version_info):
+                low = '.'.join(map(str, SUPPORTED_PYTHON[0]))
+                raise RuntimeError(f'Python {found} found; setup needs Python {low} to 3.14 '
+                                   '(https://www.python.org/downloads/) or uv (https://docs.astral.sh/uv/)')
+            try:
+                step([sys.executable, '-m', 'venv', VENV_DIR])
+            except subprocess.CalledProcessError as exc:
+                raise RuntimeError('python -m venv failed. On Debian/Ubuntu install the python3-venv package') from exc
+            step([RUNTIME_PYTHON, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
+                  '--only-binary=:all:', *RUNTIME_DEPS])
+        step([RUNTIME_PYTHON, '-I', '-c',
+              'import cv2, ezdxf, numpy, pymupdf, pypdfium2; from skimage.morphology import skeletonize'])
+        TESSDATA_DIR.mkdir(exist_ok=True)
+        for lang, expected in OCR_MODELS.items():
+            filename = f'{lang}.traineddata'
+            dest = TESSDATA_DIR / filename
+            if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == expected:
+                continue
+            url = f'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/{filename}'
+            print(f'+ download {url}', flush=True)
+            with urlopen(url, timeout=60) as response:
+                model = response.read(10_000_001)
+            if len(model) > 10_000_000 or hashlib.sha256(model).hexdigest() != expected:
+                raise RuntimeError(f'Checksum mismatch for {filename}')
+            pending = dest.with_suffix('.pending')
+            pending.write_bytes(model)
+            pending.replace(dest)
+        SETUP_MARKER.touch()
+        print(f'PDF-to-DWG runtime ready: {CACHE_ROOT}')
+
+
+def launch(argv):
+    """Returns the process exit code: 0 ok, 1 conversion error, 2 usage or missing tool, 3 runtime missing."""
+    if sys.platform == 'darwin':
+        # Shells with a minimal PATH can still find Homebrew-installed CAD/OCR tools.
+        current = os.environ.get('PATH', os.defpath)
+        extra = [p for p in ('/opt/homebrew/bin', '/usr/local/bin') if p not in current.split(os.pathsep)]
+        if extra:
+            os.environ['PATH'] = os.pathsep.join([current, *extra])
+    done_file = None
+    if '--done-file' in argv:
+        # Used by the AutoCAD command: the exit code is written here when the conversion ends.
+        i = argv.index('--done-file')
+        if i + 1 >= len(argv):
+            print('pdf2dwg: --done-file needs a path', file=sys.stderr)
+            return 2
+        done_file = Path(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
+        code = launch(argv)
+        if code is None:   # already inside the runtime: convert in a child so the exit code can be recorded
+            code = subprocess.call([sys.executable, '-X', 'utf8', '-I', str(Path(__file__).resolve()), *argv])
+        done_file.write_text(f'{code}\n', encoding='utf-8')
+        return code
+    if argv == ['--setup']:
+        try:
+            setup_runtime()
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(f'PDF-to-DWG setup failed: {exc}', file=sys.stderr)
+            check_report()
+            return 1
+        check_report()
+        return 0
+    if argv == ['--check']:
+        return 0 if check_report() and runtime_ready() else 1
+    if not runtime_ready():
+        print(f'PDF-to-DWG runtime missing. Run: python "{Path(__file__).resolve()}" --setup', file=sys.stderr)
+        return 3
+    if Path(sys.prefix).resolve() == VENV_DIR.resolve():
+        return None
+    try:
+        return subprocess.call([str(RUNTIME_PYTHON), '-X', 'utf8', '-I', str(Path(__file__).resolve()), *argv])
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == '__main__':
+    exit_code = launch(sys.argv[1:])
+    if exit_code is not None:
+        sys.exit(exit_code)
+
+
+import cv2
+import ezdxf
+from ezdxf.enums import TextEntityAlignment
+import numpy as np
+from skimage.morphology import skeletonize
+
+
+LAYERS = {'PDF_VECTOR':7, 'SCAN_LINE':7, 'SCAN_CURVE':7, 'POSSIBLE_WALL_EDGE':7,
+          'TEXT':3, 'DIM_TEXT':2, 'TITLE_FRAME':8}
+POINT_MM = 25.4 / 72
+
+
+class ToolMissing(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Word:
+    value: str
+    box: tuple[int, int, int, int]
+    confidence: float
+    vertical: bool = False
+
+
+def dwg_engines(requested):
+    """DWG writers to try, in order: AutoCAD > ODA > LibreDWG. An empty list means DXF only."""
+    if requested == 'none':
+        return []
+    tools = find_tools()
+    decode = tools['dwg2dxf']
+    order = ['autocad', 'oda', 'libredwg'] if requested == 'auto' else [requested]
+    engines = []
+    for name in order:
+        if name == 'libredwg' and tools['dxf2dwg'] and decode:
+            engines.append(('libredwg', tools['dxf2dwg'], decode))
+        if name in ('autocad', 'oda') and tools[name]:
+            engines.append((name, tools[name], decode))
+    if not engines and requested != 'auto':
+        raise ToolMissing(f'DWG writer "{requested}" not found. Install: ' + install_hint('dwg'))
+    if not engines:
+        print('pdf2dwg: no DWG writer found (AutoCAD, ODA File Converter or LibreDWG); writing DXF only. '
+              'Install one of: ' + install_hint('dwg'), file=sys.stderr)
+    return engines
+
+
+def oda_transcode(exe, source, destination, kind, job):
+    in_dir, out_dir = job/'in', job/'out'
+    in_dir.mkdir()
+    out_dir.mkdir()
+    staged = in_dir / f'drawing{source.suffix.lower()}'
+    shutil.copy2(source, staged)
+    output = run_tool([exe,in_dir,out_dir,'ACAD2010',kind, '0','1',staged.name])
+    product = next((p for p in out_dir.iterdir() if p.suffix.lower()==f'.{kind.lower()}'),None)
+    if product is None:
+        raise RuntimeError(f'ODA produced no {kind} file. {output}')
+    shutil.copy2(product,destination)
+
+
+def autocad_save(exe, source, destination, job):
+    """DXF -> DWG with AutoCAD's console: open the DXF, save it as DWG from a generated script."""
+    folder = job/'autocad'
+    folder.mkdir()
+    staged = folder/'drawing.dxf'
+    shutil.copy2(source, staged)
+    product = folder/'drawing.dwg'
+    script = folder/'save.scr'
+    # Opening a DXF through /i is UNVERIFIED (Autodesk documents /i for DWG); when it fails in auto mode
+    # the next DWG writer is tried.
+    script.write_text('FILEDIA\n0\n'
+                      f'_.SAVEAS\n{AUTOCAD_DWG_VERSION}\n"{product}"\n'
+                      '_.QUIT\n', encoding='utf-8')
+    output = run_tool([exe, '/i', staged, '/s', script, '/l', 'en-US'], timeout=600)
+    if not product.is_file():
+        raise RuntimeError(f'AutoCAD console wrote no DWG. {output[-2000:]}')
+    shutil.copy2(product, destination)
+
+
+def audit_doc(doc):
+    audit=doc.audit()
+    if audit.errors:
+        raise ValueError(f'DXF audit reports {len(audit.errors)} errors')
+    return {'errors':len(audit.errors),'fixes':len(audit.fixes)}
+
+
+def dwg_output(source, destination, engine, job):
+    name, exe, decoder = engine
+    job = job/f'dwg-{name}'
+    job.mkdir()
+    if name=='oda':
+        oda_transcode(exe,source,destination,'DWG',job)
+    elif name=='autocad':
+        autocad_save(exe,source,destination,job)
+    else:
+        run_tool([exe,'--as','r2000','-o',destination,source])
+    with destination.open('rb') as handle:
+        header=handle.read(6)
+    if not re.fullmatch(rb'AC\d{4}',header):
+        raise ValueError('DWG lacks a recognized file header')
+    reopened=job/'reopened.dxf'
+    oda=find_oda()
+    if decoder:
+        run_tool([decoder,'-o',reopened,destination])
+        reader='libredwg'
+    elif oda:
+        folder=job/'read-back'
+        folder.mkdir()
+        oda_transcode(oda,destination,reopened,'DXF',folder)
+        reader='oda'
+    else:
+        # No independent DWG reader is installed: only the file header can be checked.
+        return {'exporter':name,'reader':None,'header':header.decode('ascii'),'entities':None,'audit':None}
+    doc=ezdxf.readfile(reopened)
+    audit=audit_doc(doc)
+    entities=len(doc.modelspace())
+    expected=len(ezdxf.readfile(source).modelspace())
+    if entities!=expected:
+        raise ValueError(f'DWG round trip entity count mismatch {entities} != {expected}')
+    return {'exporter':name,'reader':reader,'header':header.decode('ascii'),'entities':entities,'audit':audit}
+
+
+def copy_table(source_table, dest_table, attributes):
+    for entry in source_table:
+        name=entry.dxf.name
+        fields={key:entry.dxf.get(key) for key in attributes if entry.dxf.hasattr(key)}
+        if dest_table.has_entry(name):
+            dest_table.get(name).update_dxf_attribs(fields)
+        else:
+            dest_table.new(name,dxfattribs=fields)
+
+
+def korean_autocad_template(doc, font, bigfont):
+    for name in ('Standard', 'PDF_OCR'):
+        doc.styles.get(name).update_dxf_attribs({'font':font,'bigfont':bigfont})
+    return {'builtin':'korean-autocad','font':font,'bigfont':bigfont,'styles':['Standard','PDF_OCR']}
+
+
+def apply_template(doc, filename, job):
+    if filename.suffix.lower()=='.dwg':
+        decoder=shutil.which('dwg2dxf')
+        oda=find_oda()
+        expanded=job/'template.dxf'
+        if decoder:
+            run_tool([decoder,'-o',expanded,filename])
+        elif oda:
+            folder=job/'template-read'
+            folder.mkdir()
+            oda_transcode(oda,filename,expanded,'DXF',folder)
+        else:
+            raise ToolMissing('DWG templates need ODA File Converter or LibreDWG dwg2dxf; or use a DXF template')
+    else:
+        expanded=filename
+    source=ezdxf.readfile(expanded)
+    copy_table(source.layers,doc.layers,('color','lineweight','true_color','description'))
+    copy_table(source.styles,doc.styles,('font','bigfont','height','width','oblique','flags','generation_flags'))
+    copy_table(source.dimstyles,doc.dimstyles,('dimscale','dimtxt','dimasz','dimexo','dimexe','dimdli','dimlfac',
+               'dimdec','dimclrd','dimclre','dimclrt','dimtad','dimtih','dimtoh','dimgap','dimzin','dimlunit'))
+    frames = 0
+    for layout in source.layouts:
+        if layout.name=='Model':
+            continue
+        candidates=[e for e in layout.query('LWPOLYLINE') if e.dxf.layer.upper() in {'TITLE_FRAME','SHEET_BORDER'}]
+        if not candidates:
+            continue
+        target=doc.layouts.new(f'Template {layout.name}')
+        for e in candidates:
+            if e.closed and len(e)>=4:
+                target.add_lwpolyline(e.get_points('xyseb'),format='xyseb',close=True,
+                                      dxfattribs={'layer':'TITLE_FRAME'})
+                frames+=1
+    return {'layers':len(source.layers),'text_styles':len(source.styles),'dimension_styles':len(source.dimstyles),
+            'explicit_paper_frames':frames}
+
+
+# ---- PDF access. Both back ends deliver the same neutral description of a page: ----
+# path items in display coordinates (points, y downwards, page rotation applied), text spans,
+# image coverage and a grayscale rendering. The conversion code below never calls a PDF library.
+
+@dataclass
+class PageData:
+    height: float              # display height in points
+    width: float
+    paths: list                # one list of items per path: ('l',a,b) ('re',[4 corners]) ('c',a,b,c,d)
+    spans: list                # (text, size_pt, origin_xy, rotation_deg)
+    raster_coverage: float
+    has_text: bool
+    render: object             # render(dpi) -> 2-D uint8 array
+
+
+class MuPdfSource:
+    def __init__(self, path):
+        import pymupdf
+        self.lib = pymupdf
+        self.doc = pymupdf.open(path)
+        if self.doc.needs_pass:
+            raise ValueError('encrypted PDF requires an unlocked copy')
+
+    def __len__(self):
+        return len(self.doc)
+
+    def close(self):
+        self.doc.close()
+
+    def page(self, index):
+        pymupdf = self.lib
+        page = self.doc[index]
+        rot = page.rotation_matrix
+        def p(q):
+            q = q*rot
+            return (q.x, q.y)
+        paths = []
+        for shape in page.get_drawings():
+            items = []
+            for item in shape['items']:
+                kind = item[0]
+                if kind=='l':
+                    items.append(('l', p(item[1]), p(item[2])))
+                elif kind in ('re','qu'):
+                    region = item[1]
+                    corners = ([region.tl,region.tr,region.br,region.bl] if kind=='re' else
+                               [region.ul,region.ur,region.lr,region.ll])
+                    items.append(('re', [p(c) for c in corners]))
+                elif kind=='c':
+                    items.append(('c', *[p(c) for c in item[1:]]))
+                else:
+                    items.append(('?',))
+            paths.append(items)
+        spans = []
+        for block in page.get_text('dict')['blocks']:
+            for line in block.get('lines',[]):
+                dx,dy = line['dir']
+                for span in line['spans']:
+                    spans.append((span['text'], span['size'], p(pymupdf.Point(span['origin'])),
+                                  math.degrees(math.atan2(-dy,dx))-page.rotation))
+        boxes = [pymupdf.Rect(im['bbox']) & page.rect for im in page.get_image_info()]
+        coverage = sum(b.get_area() for b in boxes)/max(page.rect.get_area(),1)
+        def render(dpi):
+            pix = page.get_pixmap(dpi=dpi,colorspace=pymupdf.csGRAY,alpha=False)
+            return np.frombuffer(pix.samples,dtype=np.uint8).reshape(pix.height,pix.width)
+        return PageData(page.rect.height, page.rect.width, paths, spans, coverage,
+                        bool(page.get_text().strip()), render)
+
+
+class PdfiumSource:
+    def __init__(self, path):
+        import pypdfium2
+        import pypdfium2.raw
+        self.lib, self.raw = pypdfium2, pypdfium2.raw
+        # Read the bytes in Python so that non-ASCII file names work on every platform.
+        try:
+            self.doc = pypdfium2.PdfDocument(Path(path).read_bytes())
+        except pypdfium2.PdfiumError as exc:
+            if exc.err_code in (4, 5):   # PDFium load errors 4 and 5: protected or unsupported security handler
+                raise ValueError('encrypted PDF requires an unlocked copy') from exc
+            raise
+
+    def __len__(self):
+        return len(self.doc)
+
+    def close(self):
+        self.doc.close()
+
+    def page(self, index):
+        import ctypes
+        raw = self.raw
+        page = self.doc[index]
+        x0, y0, x1, y1 = page.get_cropbox()
+        rotation = page.get_rotation() % 360
+        width, height = (x1-x0, y1-y0) if rotation in (0, 180) else (y1-y0, x1-x0)
+        def display(x, y):
+            # PDF user space (y up) -> display points (y down) with /Rotate applied.
+            if rotation == 0:
+                u, v = x-x0, y-y0
+            elif rotation == 90:
+                u, v = y-y0, x1-x
+            elif rotation == 180:
+                u, v = x1-x, y1-y
+            else:
+                u, v = y1-y, x-x0
+            return (u, height-v)
+        def combine(m, n):
+            # Apply m first, then n (PDF row-vector convention).
+            a, b, c, d, e, f = m
+            A, B, C, D, E, F = n
+            return (a*A+b*C, a*B+b*D, c*A+d*C, c*B+d*D, e*A+f*C+E, e*B+f*D+F)
+        def apply(m, x, y):
+            return (m[0]*x+m[2]*y+m[4], m[1]*x+m[3]*y+m[5])
+        def matrix(obj):
+            fs = raw.FS_MATRIX()
+            if not raw.FPDFPageObj_GetMatrix(obj, fs):
+                return (1., 0., 0., 1., 0., 0.)
+            return (fs.a, fs.b, fs.c, fs.d, fs.e, fs.f)
+        textpage = page.get_textpage()
+        paths, spans, image_area = [], [], 0.
+        def walk(count, get, parent, ctm, depth):
+            nonlocal image_area
+            for i in range(count(parent)):
+                obj = get(parent, i)
+                kind = raw.FPDFPageObj_GetType(obj)
+                m = combine(matrix(obj), ctm)
+                if kind == raw.FPDF_PAGEOBJ_FORM and depth < 15:
+                    walk(raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject, obj, m, depth+1)
+                elif kind == raw.FPDF_PAGEOBJ_PATH:
+                    paths.append(path_items(obj, m))
+                elif kind == raw.FPDF_PAGEOBJ_TEXT:
+                    size = ctypes.c_float()
+                    n = raw.FPDFTextObj_GetText(obj, textpage, None, 0)   # bytes of UTF-16LE incl. NUL
+                    buffer = ctypes.create_string_buffer(max(n, 2))
+                    raw.FPDFTextObj_GetText(obj, textpage, ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ushort)), n)
+                    value = buffer.raw[:max(n-2, 0)].decode('utf-16-le', 'replace')
+                    raw.FPDFTextObj_GetFontSize(obj, size)
+                    scale = math.sqrt(abs(m[0]*m[3]-m[1]*m[2]))
+                    spans.append((value, size.value*scale, display(m[4], m[5]),
+                                  math.degrees(math.atan2(m[1], m[0]))-rotation))
+                elif kind == raw.FPDF_PAGEOBJ_IMAGE:
+                    corners = [display(*apply(m, u, v)) for u, v in ((0,0),(1,0),(1,1),(0,1))]
+                    xs = [min(max(c[0],0),width) for c in corners]
+                    ys = [min(max(c[1],0),height) for c in corners]
+                    image_area += (max(xs)-min(xs))*(max(ys)-min(ys))
+        def path_items(obj, m):
+            items, start, current = [], None, None
+            segments = [raw.FPDFPath_GetPathSegment(obj, j) for j in range(raw.FPDFPath_CountSegments(obj))]
+            j = 0
+            while j < len(segments):
+                seg = segments[j]
+                fx, fy = ctypes.c_float(), ctypes.c_float()
+                raw.FPDFPathSegment_GetPoint(seg, fx, fy)
+                point = display(*apply(m, fx.value, fy.value))
+                kind = raw.FPDFPathSegment_GetType(seg)
+                if kind == raw.FPDF_SEGMENT_MOVETO:
+                    start = current = point
+                elif kind == raw.FPDF_SEGMENT_LINETO:
+                    items.append(('l', current, point))
+                    current = point
+                elif kind == raw.FPDF_SEGMENT_BEZIERTO and j+2 < len(segments):
+                    controls = [point]
+                    for k in (1, 2):
+                        raw.FPDFPathSegment_GetPoint(segments[j+k], fx, fy)
+                        controls.append(display(*apply(m, fx.value, fy.value)))
+                    items.append(('c', current, *controls))
+                    current = controls[-1]
+                    seg = segments[j+2]
+                    j += 2
+                else:
+                    items.append(('?',))
+                if raw.FPDFPathSegment_GetClose(seg) and start is not None and current != start:
+                    items.append(('l', current, start))
+                    current = start
+                j += 1
+            return items
+        walk(raw.FPDFPage_CountObjects, raw.FPDFPage_GetObject, page, (1., 0., 0., 1., 0., 0.), 0)
+        has_text = bool(textpage.get_text_range().strip())
+        def render(dpi):
+            bitmap = page.render(scale=dpi/72, grayscale=True)
+            return np.ascontiguousarray(bitmap.to_numpy())
+        return PageData(height, width, paths, spans, image_area/max(width*height, 1), has_text, render)
+
+
+class ImageSource:
+    """A PNG/JPG/TIFF scan or photo of a plan, used as one raster page at its own pixel size."""
+    def __init__(self, path):
+        data = np.fromfile(str(path), dtype=np.uint8)    # np.fromfile + imdecode accept non-ASCII paths
+        self.gray = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+        if self.gray is None:
+            raise ValueError(f'cannot read image {path}')
+        from PIL import Image
+        with Image.open(path) as image:
+            dpi = image.info.get('dpi')
+        self.dpi = round(float(dpi[0])) if dpi and 50 <= float(dpi[0]) <= 1200 else None
+
+    def __len__(self):
+        return 1
+
+    def close(self):
+        pass
+
+
+def open_source(path, backend):
+    if path.suffix.lower() in IMAGE_SUFFIXES:
+        return ImageSource(path)
+    return (PdfiumSource if backend=='pdfium' else MuPdfSource)(path)
+
+
+def pdf_mode(page):
+    paths=page.paths
+    raster_coverage=page.raster_coverage
+    if raster_coverage>.20 and len(paths)<12:
+        return 'raster',paths,raster_coverage
+    if paths or page.has_text:
+        return 'vector',paths,raster_coverage
+    return 'raster',paths,raster_coverage
+
+
+def vector_page(msp,page,paths,scale,x_offset):
+    factor=scale*POINT_MM
+    def point(p):
+        return x_offset+p[0]*factor,(page.height-p[1])*factor
+    skipped=0
+    for shape in paths:
+        for item in shape:
+            kind=item[0]
+            if kind=='l':
+                a,b=point(item[1]),point(item[2])
+                if a!=b:
+                    msp.add_line(a,b,dxfattribs={'layer':'PDF_VECTOR'})
+            elif kind=='re':
+                msp.add_lwpolyline([point(p) for p in item[1]],close=True,dxfattribs={'layer':'PDF_VECTOR'})
+            elif kind=='c':
+                a,b,c,d=np.array([point(p) for p in item[1:]])
+                t=np.linspace(0,1,25)[:,None]
+                curve=(1-t)**3*a+3*(1-t)**2*t*b+3*(1-t)*t**2*c+t**3*d
+                msp.add_lwpolyline(curve,format='xy',dxfattribs={'layer':'PDF_VECTOR'})
+            else:
+                skipped+=1
+    for text,size,origin,rotation in page.spans:
+        value=text.strip()
+        if value:
+            msp.add_text(value,dxfattribs={'layer':'TEXT','height':size*factor*.72,
+                'rotation':rotation}).set_placement(point(origin))
+    return page.width*factor, {'unsupported_path_items':skipped,'mm_per_pdf_point':factor}
+
+
+def deskew(gray):
+    floor=min(gray.shape)
+    edges=cv2.Canny(gray,45,145)
+    lines=cv2.HoughLinesP(edges,1,np.pi/1800,threshold=max(30,int(floor*.045)),
+                         minLineLength=int(floor*.115),maxLineGap=max(5,int(floor*.012)))
+    if lines is None:
+        return gray,0.
+    lines=lines.reshape(-1,4)
+    vectors=lines[:,2:]-lines[:,:2]
+    angles=(np.degrees(np.arctan2(vectors[:,1],vectors[:,0]))+45)%90-45
+    weights=np.linalg.norm(vectors,axis=1)
+    keep=np.abs(angles)<6
+    if not keep.any():
+        return gray,0.
+    indices=np.argsort(angles[keep])
+    theta=float(angles[keep][indices][np.searchsorted(np.cumsum(weights[keep][indices]),weights[keep].sum()/2)])
+    if abs(theta)<.07:
+        return gray,0.
+    matrix=cv2.getRotationMatrix2D((gray.shape[1]/2,gray.shape[0]/2),theta,1.)
+    return cv2.warpAffine(gray,matrix,gray.shape[::-1],flags=cv2.INTER_LINEAR,borderValue=255),theta
+
+
+def ocr_once(image,job,lang,tessdata,variant,rotation=0,psm=11):
+    suffix=f'{variant}-{rotation}'
+    ok,png=cv2.imencode('.png',image)
+    if not ok:
+        raise RuntimeError(f'Unable to encode OCR input {suffix}')
+    # The image goes through stdin, so no file path has to survive the OCR program's argument handling.
+    args=[TESSERACT,'stdin','stdout','-l',lang,'--psm',str(psm)]
+    if tessdata:
+        args+=['--tessdata-dir',str(tessdata)]
+    output=run_tool(args+['-c','tessedit_create_tsv=1'],stdin=png.tobytes())
+    if not output.startswith('level\tpage_num\t'):
+        raise RuntimeError(f'Tesseract did not return TSV for {suffix}')
+    reader=csv.DictReader(io.StringIO(output),delimiter='\t',quoting=csv.QUOTE_NONE)
+    rows=[]
+    for item in reader:
+        value=item.get('text','').strip()
+        if not value or float(item['conf'])<25:
+            continue
+        x,y,w,h=(int(item[k]) for k in ('left','top','width','height'))
+        if rotation==-90:
+            x,y,w,h=image.shape[0]-y-h,x,h,w
+        elif rotation==90:
+            x,y,w,h=y,image.shape[1]-x-w,h,w
+        value=value.strip('.,·•<>[]{}|')
+        if value:
+            rows.append(Word(value,(x,y,w,h),float(item['conf']),bool(rotation)))
+    return rows
+
+
+def read_labels(gray,job,lang,tessdata):
+    ink=cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY_INV,31,9)
+    h,w=ink.shape
+    hor=cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((1,max(35,int(w*.023))),np.uint8))
+    ver=cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((max(35,int(h*.023)),1),np.uint8))
+    cleaned=gray.copy()
+    cleaned[(hor|ver)>0]=255
+    found=[]
+    for variant,image in [('gray',gray),('clean',cleaned)]:
+        found.extend(ocr_once(image,job,lang,tessdata,variant))
+        rotated=cv2.rotate(image,cv2.ROTATE_90_COUNTERCLOCKWISE)
+        found.extend(ocr_once(rotated,job,lang,tessdata,variant,-90))
+        clockwise=cv2.rotate(image,cv2.ROTATE_90_CLOCKWISE)
+        found.extend(ocr_once(clockwise,job,lang,tessdata,variant,90))
+    found.extend(boxed_labels(gray,ink,job,lang,tessdata,'native'))
+    scale=1.22
+    larger=cv2.resize(gray,None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC)
+    large_ink=cv2.adaptiveThreshold(larger,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY_INV,31,9)
+    for word in boxed_labels(larger,large_ink,job,lang,tessdata,'expanded'):
+        found.append(Word(word.value,tuple(round(v/scale) for v in word.box),word.confidence))
+    unique=[]
+    for word in sorted(found,key=lambda item:item.confidence,reverse=True):
+        x,y,w,h=word.box
+        if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
+               abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
+            continue
+        unique.append(word)
+    return unique
+
+
+def boxed_labels(gray,ink,job,lang,tessdata,variant):
+    width=gray.shape[1]
+    minimum=max(15,round(width*.008))
+    maximum=max(70,round(width*.058))
+    boxes=[]
+    contours=cv2.findContours(ink,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)[0]
+    for contour in contours:
+        x,y,w,h=cv2.boundingRect(contour)
+        if not (minimum<=w<=maximum and minimum*.48<=h<=minimum*2.6 and 1.12<=w/h<=5.):
+            continue
+        if cv2.contourArea(contour)<w*h*.70:
+            continue
+        polygon=cv2.approxPolyDP(contour, .055*cv2.arcLength(contour,True),True)
+        if len(polygon)!=4:
+            continue
+        if any(abs(x-a)<=6 and abs(y-b)<=6 and abs(w-c)<=10 and abs(h-d)<=8 for a,b,c,d in boxes):
+            continue
+        boxes.append((x,y,w,h))
+    if not boxes:
+        return []
+    boxes=sorted(boxes,key=lambda b:(b[1],b[0]))[:180]
+    row_height=92
+    atlas=np.full((row_height*len(boxes),340),255,np.uint8)
+    for i,(x,y,w,h) in enumerate(boxes):
+        margin=max(2,round(h*.12))
+        crop=gray[y+margin:y+h-margin,x+margin:x+w-margin]
+        if not crop.size:
+            continue
+        zoom=min(50/crop.shape[0],300/crop.shape[1])
+        scaled=cv2.resize(crop,None,fx=zoom,fy=zoom,interpolation=cv2.INTER_CUBIC)
+        scaled=cv2.threshold(scaled,0,255,cv2.THRESH_BINARY|cv2.THRESH_OTSU)[1]
+        atlas[i*row_height+14:i*row_height+14+scaled.shape[0],16:16+scaled.shape[1]]=scaled
+    found=ocr_once(atlas,job,lang,tessdata,f'boxed-{variant}',psm=6)
+    groups={}
+    for word in found:
+        i=(word.box[1]+word.box[3]//2)//row_height
+        if i<len(boxes):
+            groups.setdefault(i,[]).append(word)
+    result=[]
+    for i,words in sorted(groups.items()):
+        ordered=sorted(words,key=lambda word:word.box[0])
+        label=''.join(word.value for word in ordered)
+        if re.fullmatch(r'[가-힣]+(?:[-–]?[0-9]+)?',label) and len(label)>=2:
+            result.append(Word(label,boxes[i],sum(word.confidence for word in ordered)/len(ordered)))
+    return result
+
+
+def number(value):
+    clean=re.sub(r'[,\s]', '', value)
+    return int(clean) if re.fullmatch(r'[1-9]\d{2,4}',clean) and int(clean)>=500 else None
+
+
+def axis_calibration(gray,words,vertical,paper_factor):
+    work=gray.T if vertical else gray
+    ink=cv2.threshold(work,170,255,cv2.THRESH_BINARY_INV)[1]
+    crossing=cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((13,1),np.uint8))
+    candidates=[]
+    for word in words:
+        value=number(word.value)
+        if value is None or word.vertical!=vertical:
+            continue
+        x,y,w,h=word.box
+        if vertical:
+            x,y,w,h=y,x,h,w
+        cx=x+w/2
+        radius=int(min(work.shape[1]*.48,value/max(paper_factor,1)*.92+w))
+        for row in range(max(6,y-h),min(work.shape[0]-6,y+h*2+5)):
+            if y<=row<y+h:
+                continue
+            lo=max(0,int(cx-radius))
+            hi=min(work.shape[1],int(cx+radius))
+            ticks=np.flatnonzero(np.count_nonzero(crossing[row-6:row+7,lo:hi],axis=0)>=6)+lo
+            if len(ticks)<2:
+                continue
+            groups=np.split(ticks,np.flatnonzero(np.diff(ticks)>2)+1)
+            edges=np.array([np.median(g) for g in groups])
+            left=edges[edges<cx-w*.45][-4:]
+            right=edges[edges>cx+w*.45][:4]
+            for a in left:
+                for b in right:
+                    gap=b-a
+                    ratio=value/gap
+                    if gap<max(18,w*1.10) or abs((a+b)/2-cx)>max(8,gap*.09):
+                        continue
+                    if not paper_factor*.45<=ratio<=paper_factor*3.2:
+                        continue
+                    support=np.count_nonzero(ink[row,int(a):int(b)])/max(1,int(b-a))
+                    if support<.51:
+                        continue
+                    weight=support*(1+min(gap,450)/140)*word.confidence/100
+                    candidates.append((ratio,weight,word.value,round(gap,1),word.box))
+    if not candidates:
+        return None,[]
+    groups={}
+    for candidate in candidates:
+        groups.setdefault(candidate[4],[]).append(candidate)
+    def support(mid):
+        return sum(max((v[1] for v in group if abs(math.log(v[0]/mid))<.05),default=0.)
+                   for group in groups.values())
+    peak=max(candidates,key=lambda item:support(item[0]))
+    accepted={}
+    for candidate in candidates:
+        ratio,weight,_,_,box=candidate
+        if abs(math.log(ratio/peak[0]))<.05 and (box not in accepted or weight>accepted[box][1]):
+            accepted[box]=candidate
+    if len(accepted)<2:
+        return None,list(accepted.values())
+    ratios=np.array(list(accepted.values()),dtype=object)[:,0].astype(float)
+    return float(np.median(ratios)),list(accepted.values())
+
+
+def skeleton_paths(mask):
+    points={tuple(p) for p in np.argwhere(mask)}
+    if not points:
+        return
+    shifts=((-1,0),(1,0),(0,-1),(0,1),(-1,-1),(-1,1),(1,-1),(1,1))
+    def adjacent(a):
+        y,x=a
+        for dy,dx in shifts:
+            q=(y+dy,x+dx)
+            if q in points and (not (dy and dx) or ((y+dy,x) not in points and (y,x+dx) not in points)):
+                yield q
+    graph={p:tuple(adjacent(p)) for p in points}
+    visited=set()
+    for start in sorted(points,key=lambda p:(len(graph[p])==2,p)):
+        for first in graph[start]:
+            edge=tuple(sorted((start,first)))
+            if edge in visited:
+                continue
+            chain=[start,first]
+            visited.add(edge)
+            prev,cur=start,first
+            while len(graph[cur])==2 and cur!=start:
+                nxt=next(p for p in graph[cur] if p!=prev)
+                edge=tuple(sorted((cur,nxt)))
+                if edge in visited:
+                    break
+                visited.add(edge)
+                chain.append(nxt)
+                prev,cur=cur,nxt
+            if len(chain)>2:
+                yield np.array(chain,dtype=np.float32)[:,::-1].copy()
+
+
+def extracted_polylines(gray,words,dpi):
+    floor=min(gray.shape)
+    window=max(21,int(dpi*.17)|1)
+    ink=cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY_INV,window,11)
+    threshold=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV|cv2.THRESH_OTSU)[0]
+    strong=cv2.threshold(gray,min(180,max(100,threshold+16)),255,cv2.THRESH_BINARY_INV)[1]
+    short=max(3,round(dpi/82))
+    hor=cv2.morphologyEx(ink,cv2.MORPH_CLOSE,np.ones((1,short),np.uint8))
+    ver=cv2.morphologyEx(ink,cv2.MORPH_CLOSE,np.ones((short,1),np.uint8))
+    span=max(9,round(dpi*.057))
+    continuous=(cv2.morphologyEx(hor,cv2.MORPH_OPEN,np.ones((1,span),np.uint8)) |
+                cv2.morphologyEx(ver,cv2.MORPH_OPEN,np.ones((span,1),np.uint8)))
+    for word in words:
+        if word.confidence>=60 and (number(word.value) is not None or
+                                  len(re.findall('[가-힣]',word.value))>=2):
+            x,y,w,h=word.box
+            strong[max(0,y-1):y+h+1,max(0,x-1):x+w+1]=0
+    skeleton=skeletonize((continuous|strong)>0)
+    for chain in skeleton_paths(skeleton):
+        length=float(cv2.arcLength(chain,False))
+        if length<max(5,dpi*.023):
+            continue
+        points=cv2.approxPolyDP(chain,max(.70,dpi/385),False).reshape(-1,2)
+        if len(points)<2:
+            continue
+        diff=points[-1]-points[0]
+        distance=float(np.linalg.norm(diff))
+        if distance<max(3,dpi*.015) and len(points)<5:
+            continue
+        if len(points)==2 and distance>=max(8,dpi*.045):
+            if abs(diff[1])<=1.45:
+                points[:,1]=np.mean(points[:,1])
+            elif abs(diff[0])<=1.45:
+                points[:,0]=np.mean(points[:,0])
+        if length>floor*.72 and len(points)<=3:
+            # The outer paper border remains visibly separate from plan geometry.
+            layer='TITLE_FRAME'
+        else:
+            layer='SCAN_LINE' if len(points)==2 else 'SCAN_CURVE'
+        yield points,layer
+
+
+
+def mark_parallel_edges(paths,sx,sy):
+    """Flag plausible wall edge pairs by span and metric separation."""
+    paired=set()
+    for axis,factors in [(0,(sx,sy)),(1,(sy,sx))]:
+        long_scale,cross_scale=factors
+        rows=[]
+        for i,(points,layer) in enumerate(paths):
+            if layer!='SCAN_LINE':
+                continue
+            a,b=points
+            if a[1-axis]!=b[1-axis]:
+                continue
+            lo,hi=sorted([float(a[axis]),float(b[axis])])
+            if (hi-lo)*long_scale>=420:
+                rows.append((float(a[1-axis]),lo,hi,i))
+        rows.sort()
+        for j,(cross,lo,hi,i) in enumerate(rows):
+            for k in range(j+1,len(rows)):
+                other,left,right,idx=rows[k]
+                gap=(other-cross)*cross_scale
+                if gap>330:
+                    break
+                overlap=min(hi,right)-max(lo,left)
+                if gap>=65 and overlap>=.66*min(hi-lo,right-left):
+                    paired.update((i,idx))
+    return paired
+
+
+def raster_page(msp,gray,dpi,args,x_offset,job):
+    gray,angle=deskew(gray)
+    words=[] if args.no_ocr else read_labels(gray,job,args.lang,args.tessdata)
+    fallback=25.4/dpi*(args.paper_scale or 100)
+    if args.mm_per_pixel:
+        sx=sy=args.mm_per_pixel
+        mode='user-mm-per-pixel'
+        x_samples=y_samples=[]
+    else:
+        sx,x_samples=axis_calibration(gray,words,False,fallback)
+        sy,y_samples=axis_calibration(gray,words,True,fallback)
+        mode='OCR consensus' if sx or sy else 'nominal paper scale; model scale unverified'
+        sx,sy=sx or sy or fallback,sy or sx or fallback
+    heights=gray.shape[0]
+    paths=list(extracted_polylines(gray,words,dpi))
+    paired=mark_parallel_edges(paths,sx,sy)
+    for i,(points,layer) in enumerate(paths):
+        if i in paired:
+            layer='POSSIBLE_WALL_EDGE'
+        coords=[(x_offset+float(x)*sx,(heights-float(y))*sy) for x,y in points]
+        if len(coords)==2:
+            msp.add_line(*coords,dxfattribs={'layer':layer})
+        else:
+            msp.add_lwpolyline(coords,format='xy',dxfattribs={'layer':layer})
+    kept=[]
+    for word in sorted(words,key=lambda item:item.confidence,reverse=True):
+        x,y,w,h=word.box
+        label=word.value
+        if not re.search('[가-힣a-zA-Z0-9]',label) or len(label)<2 or word.confidence<40:
+            continue
+        if any(abs(x+w/2-(a+c/2))<max(8,min(w,c)*.42) and abs(y+h/2-(b+d/2))<
+               max(8,min(h,d)*.42) for a,b,c,d in kept):
+            continue
+        kept.append(word.box)
+        num=number(label)
+        normalized=re.sub(r'(?<=[가-힣])[-–](?=[가-힣0-9])','',label)
+        msp.add_text(str(num) if num else normalized,dxfattribs={'layer':'DIM_TEXT' if num else 'TEXT',
+                     'style':'PDF_OCR','height':max(25,(w*sx if word.vertical else h*sy)*.84),
+                     'rotation':90 if word.vertical else 0}).set_placement(
+                     (x_offset+(x+w/2)*sx,(heights-y-h/2)*sy),align=TextEntityAlignment.MIDDLE_CENTER)
+    return gray.shape[1]*sx,{'deskew_degrees':angle,'mm_per_pixel_xy':[sx,sy],'scale_source':mode,
+                           'scale_observations_x':x_samples,'scale_observations_y':y_samples,
+                           'ocr_words':len(words),'emitted_text':len(kept),'possible_wall_edges':len(paired),
+                           'processing_dpi':dpi}
+
+
+
+def positive_float(value):
+    n=float(value)
+    if n<=0 or not math.isfinite(n):
+        raise argparse.ArgumentTypeError('must be a positive finite number')
+    return n
+
+
+def work_parent(out_dir):
+    """Folder for intermediate files. External CAD/OCR programs on Windows may mishandle non-ASCII paths,
+    so there an ASCII-only location is preferred when the output folder is not ASCII-only."""
+    if os.name!='nt' or str(out_dir).isascii():
+        return out_dir
+    for candidate in (CACHE_ROOT/'work', Path(tempfile.gettempdir())):
+        if str(candidate).isascii():
+            candidate.mkdir(parents=True,exist_ok=True)
+            return candidate
+    return out_dir
+
+
+def publish(product, dest):
+    """Place a finished file without ever overwriting an existing one."""
+    try:
+        os.link(product,dest)
+    except OSError:
+        with product.open('rb') as source, dest.open('xb') as target:
+            shutil.copyfileobj(source,target)
+
+
+def main():
+    global TESSERACT
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.epilog = ('First-time setup: run this script with --setup and nothing else. '
+                     '--check lists missing tools. Exit codes: 0 ok, 1 conversion error, 2 usage or missing tool, '
+                     '3 runtime not set up.')
+    parser.add_argument('pdf',type=Path,help='PDF, or a PNG/JPG/TIFF/BMP image of a plan')
+    parser.add_argument('--out-dir',type=Path,default=Path.cwd())
+    parser.add_argument('--stem',help='Output base name, default is the input stem')
+    parser.add_argument('--template',help='DXF/DWG settings and explicitly marked paper frames, '
+                        'or "korean-autocad" for the built-in Korean AutoCAD text style')
+    parser.add_argument('--korean-font',default=KOREAN_AUTOCAD_FONT,help='SHX font for --template korean-autocad')
+    parser.add_argument('--korean-bigfont',default=KOREAN_AUTOCAD_BIGFONT,help='Big font for --template korean-autocad')
+    parser.add_argument('--page',type=int,help='One-based page number, default is all pages')
+    parser.add_argument('--mode',choices=['auto','raster','vector'],default='auto')
+    parser.add_argument('--pdf-backend',choices=['pymupdf','pdfium'],default='pymupdf',
+                        help='Library used to read PDFs: PyMuPDF (AGPL-3.0) or pypdfium2/PDFium (BSD-3-Clause/Apache-2.0)')
+    parser.add_argument('--paper-scale',type=positive_float,default=None,
+                        help='Model-to-paper ratio. Defaults to 1 for vectors, 100 as an unverified scan fallback.')
+    parser.add_argument('--mm-per-pixel',type=positive_float,help='Measured raster calibration at --dpi')
+    parser.add_argument('--dpi',choices=[124,186,248,300,372],type=int,default=248,
+                        help='PDF scan processing resolution. Images keep their own pixels; their DPI tag is used, else this value.')
+    parser.add_argument('--lang',default='kor+eng')
+    parser.add_argument('--tessdata',type=Path)
+    parser.add_argument('--no-ocr',action='store_true')
+    parser.add_argument('--dwg-engine',choices=['auto','autocad','oda','libredwg','none'],default='auto',
+                        help='auto tries AutoCAD, then ODA File Converter, then LibreDWG, else writes DXF only')
+    args=parser.parse_args()
+    if args.tessdata is None and TESSDATA_DIR.is_dir():
+        args.tessdata=TESSDATA_DIR
+    try:
+        args.pdf=args.pdf.resolve(strict=True)
+    except OSError:
+        parser.error(f'input not found: {args.pdf}')
+    if args.pdf.suffix.lower() not in ('.pdf',)+IMAGE_SUFFIXES:
+        parser.error('input must be a PDF or a PNG/JPG/TIFF/BMP image')
+    args.out_dir=args.out_dir.resolve()
+    builtin_template=args.template=='korean-autocad'
+    if args.template and not builtin_template:
+        args.template=Path(args.template).resolve()
+        if not args.template.is_file():
+            parser.error(f'template not found: {args.template}')
+        if args.template.suffix.lower() not in ('.dwg','.dxf'):
+            parser.error('template must be a DXF, a DWG or "korean-autocad"')
+    if args.tessdata:
+        args.tessdata=args.tessdata.resolve(strict=True)
+    stem=args.stem or args.pdf.stem
+    if Path(stem).name!=stem or stem in ('.','..'):
+        parser.error('stem must be a file name')
+    args.out_dir.mkdir(parents=True,exist_ok=True)
+    output=[args.out_dir/f'{stem}.{ext}' for ext in ('dxf','dwg','json')]
+    if any(p.exists() for p in output):
+        parser.error('output already exists; choose a new --stem or --out-dir')
+    try:
+        engines=dwg_engines(args.dwg_engine)
+    except ToolMissing as exc:
+        parser.error(str(exc))
+    TESSERACT=find_tesseract()
+    if not args.no_ocr and args.mode!='vector' and not TESSERACT:
+        parser.error('Tesseract OCR not found. Install: '+install_hint('tesseract')+' -- or choose --no-ocr')
+    doc=ezdxf.new('R2010',units=4)
+    msp=doc.modelspace()
+    for name,color in LAYERS.items():
+        doc.layers.new(name,dxfattribs={'color':color})
+    doc.styles.new('PDF_OCR',dxfattribs={'font':'NotoSansCJK-Regular.ttc'})
+    report={'source':str(args.pdf),'pages':[],'units':'mm','template':None,
+            'pdf_backend':None if args.pdf.suffix.lower() in IMAGE_SUFFIXES else args.pdf_backend}
+    source=open_source(args.pdf,args.pdf_backend)
+    try:
+        with tempfile.TemporaryDirectory(prefix='.pdf2dwg-',dir=work_parent(args.out_dir)) as tmp:
+            work=Path(tmp)
+            if args.tessdata and os.name=='nt' and not str(args.tessdata).isascii() and str(work).isascii():
+                args.tessdata=Path(shutil.copytree(args.tessdata,work/'tessdata'))
+            if args.page is not None and not 1<=args.page<=len(source):
+                parser.error('page is outside the PDF')
+            if builtin_template:
+                report['template']=korean_autocad_template(doc,args.korean_font,args.korean_bigfont)
+            elif args.template:
+                report['template']=apply_template(doc,args.template,work)
+            indices=[args.page-1] if args.page is not None else range(len(source))
+            x_offset=0.
+            for i in indices:
+                count=len(msp)
+                folder=work/f'page-{i+1}'
+                folder.mkdir()
+                if isinstance(source,ImageSource):
+                    mode,coverage='raster',1.
+                    dpi=source.dpi or args.dpi
+                    width,info=raster_page(msp,source.gray,dpi,args,x_offset,folder)
+                else:
+                    page=source.page(i)
+                    detected,paths,coverage=pdf_mode(page)
+                    mode=detected if args.mode=='auto' else args.mode
+                    if mode=='vector':
+                        width,info=vector_page(msp,page,paths,args.paper_scale or 1,x_offset)
+                    else:
+                        width,info=raster_page(msp,page.render(args.dpi),args.dpi,args,x_offset,folder)
+                report['pages'].append({'page':i+1,'mode':mode,'raster_coverage_estimate':coverage,
+                                        'entities':len(msp)-count,**info})
+                x_offset+=width*1.05
+            if not len(msp):
+                raise ValueError('No editable drawing entities were recovered')
+            report['dxf_audit']=audit_doc(doc)
+            staged=[work/p.name for p in output]
+            doc.saveas(staged[0])
+            report['dwg_reopen']={'exporter':None,'note':'no DWG writer available; DXF only'}
+            failures=[]
+            for engine in engines:
+                try:
+                    report['dwg_reopen']=dwg_output(staged[0],staged[1],engine,work)
+                    break
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    staged[1].unlink(missing_ok=True)
+                    failures.append({'exporter':engine[0],'error':str(exc)[-1000:]})
+                    print(f'pdf2dwg: DWG writer {engine[0]} failed: {exc}', file=sys.stderr)
+            if failures:
+                report['dwg_writer_failures']=failures
+                if len(failures)==len(engines):
+                    report['dwg_reopen']={'exporter':None,'note':'every DWG writer failed; DXF only'}
+            staged[2].write_text(json.dumps(report,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+            published=[]
+            try:
+                # The JSON report is placed last, so its presence means the conversion finished.
+                for product,dest in zip(staged,output):
+                    if product.exists():
+                        publish(product,dest)
+                        published.append(dest)
+            except OSError:
+                for dest in published:
+                    dest.unlink()
+                raise
+    finally:
+        source.close()
+    print(json.dumps({'dxf':str(output[0]),'dwg':str(output[1]) if output[1].exists() else None,'report':str(output[2])},
+                     ensure_ascii=False))
+    if engines and not output[1].exists():
+        raise RuntimeError('no DWG was written (see dwg_writer_failures in the JSON report); the DXF is complete')
+
+
+TESSERACT=None
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        if os.environ.get('PDF2DWG_DEBUG'):
+            raise
+        print(f'pdf2dwg: error: {exc}', file=sys.stderr)
+        sys.exit(1)

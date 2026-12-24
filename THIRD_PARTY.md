@@ -1,0 +1,65 @@
+# Third-party software and data
+
+This repository contains only its own source files and a generated synthetic demo. It bundles **no** third-party code, binaries or model data. Everything below is installed or downloaded on the user's machine, either by `scripts/pdf2dwg.py --setup` (also run by `install.ps1`) or by the user.
+
+The licence of this project itself is not chosen yet (see `LICENSE_TODO`). Whoever distributes or deploys the tool should check the terms below, in particular PyMuPDF's AGPL-3.0 (see the note at the end).
+
+## How the licences were checked
+
+- Python packages: read from the package metadata (`License`, `License-Expression`, classifiers) and the bundled licence files in an environment created by `--setup` (Python 3.14.8, macOS arm64, 2026-12-24). For the current pins the metadata was read again from the environments that `--setup` created on CPython 3.10.22, 3.11.17 and 3.14.8 (macOS arm64, 2026-12-24), which covers all three pin sets.
+- Homebrew tools and data (Tesseract, tessdata_fast, LibreDWG, Potrace, uv): read from the local Homebrew formula metadata (`brew info --json=v2`).
+- ODA File Converter and AutoCAD: no licence document was checked; see their entries.
+
+## Installed by `--setup` (pinned in `scripts/pdf2dwg.py`)
+
+Some packages have a separate pin for Python 3.10, because no single release has wheels for 3.10 through 3.14.
+
+| Package | Version | Licence (as declared by the package) | Role |
+|---|---|---|---|
+| PyMuPDF (`pymupdf`) | 1.28.2 | Dual: GNU AGPL-3.0 or Artifex commercial licence | PDF reading and rendering (default `--pdf-backend pymupdf`); demo generator and benchmark controls |
+| pypdfium2 | 5.16.0 (PDFium 161.0.8216.0) | "BSD-3-Clause, Apache-2.0, dependency licenses". The wheel ships the licence texts of PDFium (BSD-style, "The PDFium Authors") and of its bundled libraries (FreeType, HarfBuzz, ICU, libjpeg-turbo, libpng, libtiff, OpenJPEG, LCMS, zlib, abseil and others) under `licenses/BUILD_LICENSES/` | Alternative PDF reading and rendering (`--pdf-backend pdfium`) |
+| ezdxf | 1.4.5 | MIT | DXF writing, reading and audit |
+| opencv-python (OpenCV) | 5.1.0.95 | Wrapper: MIT. OpenCV library in `cv2/`: Apache-2.0. The macOS wheel also bundles FFmpeg and other libraries under LGPL-2.1 / LGPL-3.0 and other terms, listed in its `LICENSE-3RD-PARTY.txt`. | Image processing, line detection |
+| scikit-image | 0.26.0 (0.25.2 on 3.10) | BSD-3-Clause | Skeletonization |
+| numpy | 2.4.6 (2.2.6 on 3.10) | 2.4.6: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0. 2.2.6: classifier "BSD License" (no SPDX expression) | Arrays |
+| scipy | 1.17.1 (1.15.3 on 3.10) | BSD (classifier "BSD License") | Used by scikit-image and the benchmark scorer |
+| pillow | 12.3.0 | MIT-CMU | Images |
+| networkx | 3.7 / 3.6.1 / 3.4.2 | 3.7 and 3.6.1: BSD-3-Clause. 3.4.2: classifier "BSD License" | Dependency of scikit-image |
+| imageio | 2.39.0 (2.38.0 on 3.10) | BSD-2-Clause | Dependency of scikit-image |
+| tifffile | 2026.12.12 / 2026.3.3 / 2025.5.10 | BSD-3-Clause | Dependency of scikit-image |
+| lazy-loader | 0.6 | BSD-3-Clause | Dependency of scikit-image |
+| fonttools | 4.69.1 (4.65.0 on 3.10) | MIT | Dependency of ezdxf |
+| pyparsing | 3.3.4 | MIT | Dependency of ezdxf |
+| packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | Dependency of scikit-image |
+| typing-extensions | 4.16.0 | PSF-2.0 | Dependency of ezdxf |
+
+Removed from the earlier package because nothing here imports them: onnxruntime, pymupdf-layout, pymupdf4llm, tabulate, psutil, pyyaml, protobuf, flatbuffers. They were requirements of PyMuPDF 2.x only. PyMuPDF 1.28.2 has no dependencies.
+
+## Downloaded by `--setup` (OCR model data)
+
+| Data | Source | Licence | Integrity |
+|---|---|---|---|
+| `eng.traineddata`, `kor.traineddata` | `tesseract-ocr/tessdata_fast`, tag 4.1.0, from `raw.githubusercontent.com` | Apache-2.0 (Homebrew formula `tesseract-lang` 4.1.0, which packages the same repository and tag) | SHA-256 pinned in `scripts/pdf2dwg.py`; the download is rejected on mismatch |
+
+The model files are stored in the user cache folder and are never committed to this repository.
+
+## Installed by the user (not bundled, not downloaded by this tool)
+
+| Tool | Licence | How it is used |
+|---|---|---|
+| Tesseract OCR (`tesseract` / `tesseract.exe`) | Apache-2.0 (Homebrew formula `tesseract`) | Called as an external program for OCR. Needed unless `--no-ocr` is used. Windows builds are offered by UB Mannheim (winget `UB-Mannheim.TesseractOCR`, Chocolatey `tesseract`); their packaging terms were not reviewed. |
+| AutoCAD (Autodesk) | Proprietary, licensed by Autodesk to the user | Optional. When installed on Windows, its `accoreconsole.exe` is called as an external program to save the DWG. Never bundled. |
+| ODA File Converter (Open Design Alliance) | Proprietary. ODA offers it as a free download from its website; the app shows "(C) 2002-2026, Open Design Alliance". Its licence terms were **not** reviewed for this package. Read ODA's terms before use. | Optional. Called as an external program to write DWG and read it back. Never bundled or redistributed here. The GitHub workflow installs it only when started by hand with `try_oda`. |
+| GNU LibreDWG (`dxf2dwg`, `dwg2dxf`) | GPL-3.0-or-later (Homebrew formula `libredwg`) | Optional. Called only as an external command-line tool to write DWG and to decode it for verification. Not linked or imported. |
+| Potrace | GPL-2.0-or-later (Homebrew formula `potrace`) | Optional. Only `bench/make_controls.py --potrace` calls it, as an external command, to build a baseline. |
+| uv | Apache-2.0 OR MIT (Homebrew formula `uv`) | Optional. Creates the runtime environment during `--setup` when it is on PATH; otherwise `python -m venv` and pip are used. |
+
+Without any DWG writer (AutoCAD, ODA File Converter or LibreDWG) the converter writes DXF only and says so.
+
+## Note on PyMuPDF (AGPL-3.0)
+
+PyMuPDF is offered under the GNU AGPL-3.0 or a commercial licence from Artifex. Using it under the AGPL has obligations that may affect the licence choice for this project and any network service built on it.
+
+The converter imports PyMuPDF only with `--pdf-backend pymupdf`, which is the default. With `--pdf-backend pdfium` it uses pypdfium2 instead and does not import PyMuPDF. `--setup` still installs PyMuPDF, and `demo/generate.py` and `bench/make_controls.py` still import it. A measured comparison of the two back ends is kept next to the repository in `BACKEND_COMPARISON.md`.
+
+This note is not legal advice.
