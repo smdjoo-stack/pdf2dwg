@@ -19,12 +19,12 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 - 스캔 PDF·이미지: 기울기 보정 → 이진화 → 선 검출과 골격화 → 선/폴리라인으로 변환합니다. Tesseract OCR(한국어+영어)로 글자와 숫자를 읽어 편집 가능한 TEXT로 넣고, 치수 숫자와 치수선 간격이 맞으면 그것으로 축척(mm/픽셀)을 x·y 따로 추정합니다. 휴대폰 사진의 원근 왜곡은 보정하지 않습니다.
 - 레이어: `PDF_VECTOR`, `SCAN_LINE`, `SCAN_CURVE`, `POSSIBLE_WALL_EDGE`(벽 후보, 가설일 뿐), `TEXT`, `DIM_TEXT`, `TITLE_FRAME`.
 - DXF를 ezdxf로 저장·감사(audit)합니다. 그다음 DWG를 만드는데, 쓰는 프로그램의 순서는 **AutoCAD(accoreconsole) → ODA File Converter → LibreDWG**이고, 앞의 것이 실패하면 다음 것을 씁니다. 셋 다 없으면 DXF만 만들고 그 사실을 알립니다. 만든 DWG는 다시 DXF로 풀어 개체 수와 감사 결과를 확인합니다(DWG를 읽을 프로그램이 없으면 파일 머리글만 확인). 확인 결과는 함께 나오는 JSON에 기록됩니다.
-- `--template`로 기존 DXF/DWG의 레이어·글꼴 스타일·치수 스타일과 이름이 `TITLE_FRAME`/`SHEET_BORDER`인 도곽만 가져올 수 있습니다. 템플릿의 도형(모델 공간)은 절대 가져오지 않습니다. `--template korean-autocad`는 한국어 AutoCAD용 글꼴 스타일을 넣습니다(아래 "AutoCAD 사용자" 참고).
-- `--pdf-backend`로 PDF를 읽는 라이브러리를 고릅니다: `pymupdf`(기본, AGPL-3.0) 또는 `pdfium`(pypdfium2, 패키지 메타데이터상 BSD-3-Clause·Apache-2.0). 아래 "PDF 라이브러리 선택"을 보세요.
+- `--template`로 기존 DXF/DWG의 레이어·글꼴 스타일·치수 스타일과 이름이 `TITLE_FRAME`/`SHEET_BORDER`인 도곽만 가져올 수 있습니다. 템플릿의 도형(모델 공간)은 절대 가져오지 않습니다. `--template korean-autocad`를 주면 한국어 AutoCAD용 글꼴 스타일을 넣습니다. 이 템플릿은 기본으로 꺼져 있습니다(켜는 방법은 아래 "AutoCAD 사용자" 참고).
+- PDF는 기본으로 `pdfium`(pypdfium2, 패키지 메타데이터상 BSD-3-Clause·Apache-2.0)으로 읽습니다. `pymupdf`(AGPL-3.0)는 따로 설치해야 쓸 수 있는 선택 사항입니다. 기본 설치에는 AGPL 패키지가 없습니다. 아래 "PDF 라이브러리 선택"을 보세요.
 
 ### 실측 한계 (실제 스캔 평면도 1장으로 측정)
 
-아래 숫자는 실제 건축 평면도 스캔 1장(PDF 안에 약 124 ppi JPEG 조각만 있고 글꼴·벡터 없음)과, 같은 도면의 사람이 그린 CAD 원본을 정답으로 삼아 측정한 값입니다. 그 도면은 제3자의 저작물이라 이 저장소에 **포함하지 않았습니다**. 한 도면에서 잰 값이므로 다른 도면에서도 같다고 보장하지 않습니다. 이 수치를 낸 변환 알고리즘은 이 저장소의 `scripts/pdf2dwg.py`와 같습니다. 이번 버전(의존 패키지 정리, Windows 대응)으로 같은 도면을 기본 설정으로 다시 변환해 같은 채점기로 재어 보니 선 F1과 치수 숫자가 마지막 자리까지 같았습니다(F1@50 0.4954358272334277, F1@100 0.621930028119068, 치수 13/36).
+아래 숫자는 실제 건축 평면도 스캔 1장(PDF 안에 약 124 ppi JPEG 조각만 있고 글꼴·벡터 없음)과, 같은 도면의 사람이 그린 CAD 원본을 정답으로 삼아 측정한 값입니다. 그 도면은 제3자의 저작물이라 이 저장소에 **포함하지 않았습니다**. 한 도면에서 잰 값이므로 다른 도면에서도 같다고 보장하지 않습니다. 이 수치를 낸 변환 알고리즘은 이 저장소의 `scripts/pdf2dwg.py`와 같습니다. 아래 1)의 수치는 PyMuPDF 경로(당시 기본값)로 잰 것이고, 의존 패키지 정리 뒤 `--pdf-backend pymupdf`로 다시 재어도 마지막 자리까지 같았습니다(F1@50 0.4954358272334277, F1@100 0.621930028119068, 치수 13/36). **지금 기본값인 pdfium으로 같은 도면을 변환하면** F1@50 0.503(정밀도 0.407, 재현율 0.659), F1@100 0.636(정밀도 0.489, 재현율 0.910), 방 이름 1/16, 치수 숫자 16/36, 개체 5,367개, 감사 오류 0입니다. 기본 설치(PyMuPDF 없음)에서 옵션 없이 다시 재어도 같은 값이었습니다.
 
 **1) 원본 스캔을 그대로 변환 (축척은 OCR로 자동 추정)**
 
@@ -70,33 +70,37 @@ PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JP
 
 ### PDF 라이브러리 선택 (`--pdf-backend`)
 
-PyMuPDF는 GNU AGPL-3.0 또는 Artifex 상용 라이선스입니다. 라이선스 결정에 참고하도록 pypdfium2(PDFium)로 같은 일을 하는 경로를 넣고 비교했습니다. **이 프로젝트의 라이선스는 아직 정하지 않았고, 아래는 결정이 아니라 측정 결과입니다.**
+기본은 `pdfium`(pypdfium2)입니다. PyMuPDF는 GNU AGPL-3.0 또는 Artifex 상용 라이선스라서 **선택 사항**입니다. 기본 설치(`--setup`, `install.bat`)는 PyMuPDF를 설치하지 않습니다. 기본 환경의 전체 패키지 목록과 패키지별 라이선스 메타데이터에 AGPL이 없다는 것은 저장소 밖의 `DEFAULT_ENV_LICENSES.txt`에 기록했습니다.
+
+- PyMuPDF를 쓰려면 직접 켜야 합니다. `python3 scripts/pdf2dwg.py --setup --with-pymupdf`(Windows: `install.bat -WithPyMuPDF`)로 설치한 뒤 `--pdf-backend pymupdf`로 변환합니다. 설치하지 않은 채 `--pdf-backend pymupdf`를 주면 설치 방법을 알리고 종료 코드 2로 멈춥니다. PyMuPDF를 설치한 환경은 PyMuPDF의 AGPL-3.0(또는 Artifex 상용 라이선스) 조건을 따릅니다(`THIRD_PARTY.md`).
 
 - pypdfium2로 **페이지 래스터화와 벡터 선·글자 추출 둘 다** 됩니다. 합성 시험 PDF(사각형, 사변형, 원, 베지어 곡선, 0°·90° 글자, 축소한 폼 XObject, 90°·270° 회전 페이지)에서 두 방식의 선 꼭짓점 차이는 최대 0.0000 mm였고 글자도 같았습니다. 차이 하나: PDFium은 사각형을 선 4개(LINE)로, PyMuPDF는 닫힌 폴리라인 1개로 냅니다.
 - 실제 스캔 평면도 1장(포함하지 않음)에서: PyMuPDF F1@50 0.4954, F1@100 0.6219, 치수 13/36, 방 이름 0/16. PDFium F1@50 0.5028, F1@100 0.6358, 치수 16/36, 방 이름 1/16. 도면 한 장의 결과일 뿐입니다. 자세한 표와 명령은 저장소 밖의 `BACKEND_COMPARISON.md`에 있습니다.
 - 합성 데모에서는 두 방식의 점수가 사실상 같습니다(아래 표).
-- 변환기는 고른 라이브러리만 불러옵니다. 다만 `--setup`은 지금 두 라이브러리를 모두 설치하고, 데모 생성기(`demo/generate.py`)와 벤치마크 대조군 생성기(`bench/make_controls.py`)는 여전히 PyMuPDF를 씁니다.
+- 변환기는 고른 라이브러리만 불러옵니다. 데모 생성기(`demo/generate.py`)와 벤치마크 대조군 생성기(`bench/make_controls.py`)도 PyMuPDF 없이 pypdfium2로 동작합니다.
 
 ### 합성 데모 (저장소에 포함, 실측 결과)
 
 `demo/`에는 스크립트(`demo/generate.py`)로 만든 **가상의 평면도**만 들어 있습니다. 9,600 × 7,200 mm 외곽, 방 3개(STUDIO, LIBRARY, OFFICE), 문 2개, 치수 4개를 1:50으로 그린 뒤 300 dpi 회색조 이미지 한 장으로만 된 PDF(`demo/plan.pdf`)와, 정답 CAD(`demo/reference.dxf`, 벽·문 블록·방 이름·연관 치수 포함)를 함께 만듭니다. `--vector-pdf <경로>`를 주면 같은 도면의 벡터 PDF도 만듭니다.
 
+이번 버전에서 생성기가 PyMuPDF 대신 PDFium으로 래스터화하도록 바뀌어 `demo/plan.pdf`를 다시 만들었습니다. 도면 내용(선 92개의 위치·굵기, 글자 7개의 내용·글꼴·위치)과 이미지 크기(2953 × 2363 픽셀)는 같지만, 그리는 프로그램이 달라 픽셀 6,977,939개 중 94,377개(1.35%)의 회색 값이 바뀌었습니다. `demo/reference.dxf`는 그대로입니다. 아래 표는 새 `plan.pdf`로 잰 값입니다.
+
 새 임시 HOME에서 설치부터 변환·벤치마크까지 실행한 결과입니다(macOS 27.0.1, Apple Silicon arm64, Python 3.14.8). 설치를 uv 없이(`python -m venv` + pip) 한 번, uv로 한 번 해 보았고 두 번 모두 점수가 같았습니다. 래스터 데모는 옵션 없이 자동 모드로, 벡터 데모는 `--paper-scale 50`으로 변환했습니다.
 
 | 후보 | F1@50 mm | F1@100 mm | 방 이름 | 치수 숫자 | 네이티브 치수 | 종합 점수 | 감사 오류 | DWG 재열기 |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| 이 변환기, 래스터 PDF, pymupdf | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | 성공 |
-| 이 변환기, 래스터 PDF, pdfium | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | 성공 |
-| 이 변환기, 벡터 PDF, pymupdf | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
-| 이 변환기, 벡터 PDF, pdfium | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
+| 이 변환기, 래스터 PDF, pdfium(기본) | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | 성공 |
+| 이 변환기, 래스터 PDF, pymupdf(선택) | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | 성공 |
+| 이 변환기, 벡터 PDF, pdfium(기본) | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
+| 이 변환기, 벡터 PDF, pymupdf(선택) | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
 | 정답 자기 자신(양성 대조) | 1.000 | 1.000 | 3/3 | 4/4 | 4/4 | 1.000 | 0 | — |
 | 빈 DXF | 0.000 | 0.000 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
 | 이미지만 넣은 DXF | 0.000 | 0.000 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
 | 무작위 선(시드 고정) | 0.047 | 0.099 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
-| Potrace 기본 변환 | 0.946 | 0.947 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
+| Potrace 기본 변환 | 0.944 | 0.945 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
 
-- 래스터 데모: OCR이 가로 치수 "9600"을 읽어 축척 5.1227 mm/px(248 dpi 처리)를 스스로 잡았고(세로 방향은 읽힌 치수가 없어 가로 값을 그대로 씀), 정렬 없이 잰 외곽은 9,605.9 × 7,203.6 mm(오차 5.9 × 3.6 mm)였습니다. 변환 결과 개체는 151개(pdfium 149개)이고, DWG는 ODA File Converter로 만들어 LibreDWG로 다시 읽었습니다.
-- 벡터 데모: 외곽 오차 0.002 × 0.003 mm.
+- 래스터 데모(pdfium): OCR이 위·아래 가로 치수 "9600" 두 개를 읽어 축척 5.12 mm/px(248 dpi 처리)를 스스로 잡았고(세로 방향은 읽힌 치수가 없어 가로 값을 그대로 씀), 정렬 없이 잰 외곽은 9,600.8 × 7,199.8 mm(오차 0.8 × 0.2 mm)였습니다. 변환 결과 개체는 147개(pymupdf도 147개)이고, DWG는 ODA File Converter로 만들어 LibreDWG로 다시 읽었습니다.
+- 벡터 데모: 외곽 오차 0.002 × 0.002 mm(pymupdf 0.002 × 0.003 mm).
 - **이 데모는 아주 깨끗하고 단순한 합성 도면이라 위 실제 스캔 결과보다 훨씬 쉽습니다. 데모 점수를 실제 도면 성능으로 읽으면 안 됩니다.** 데모의 목적은 설치·변환·채점이 끝까지 돌아가는지 확인하는 것입니다.
 - 선 일치만 보면 깨끗한 래스터 데모에서는 Potrace가 이 변환기보다 약간 높습니다. 이 변환기의 차이는 편집 가능한 글자(방 이름·치수 숫자)와 mm 단위 축척에 있습니다.
 - "종합 점수"는 F1@100 mm와 (방 이름 + 치수 숫자) 재현율의 조화평균입니다.
@@ -122,7 +126,7 @@ PyMuPDF는 GNU AGPL-3.0 또는 Artifex 상용 라이선스입니다. 라이선�
 4. 이 저장소를 받아(zip 압축 풀기 또는 `git clone`) 폴더 안의 `install.bat`을 더블클릭합니다. 설치 스크립트가 하는 일은 다음과 같습니다.
    - Python을 찾습니다.
    - 변환기를 `%LOCALAPPDATA%\pdf2dwg\app`에 복사합니다.
-   - `%LOCALAPPDATA%\pdf2dwg\venv`에 가상환경을 만들고, 버전이 고정된 패키지를 설치하고, OCR 모델을 내려받습니다.
+   - `%LOCALAPPDATA%\pdf2dwg\venv`에 가상환경을 만들고, 버전이 고정된 패키지를 설치하고, OCR 모델을 내려받습니다. PyMuPDF(AGPL-3.0)는 설치하지 않습니다. 선택 라이브러리까지 넣으려면 명령 프롬프트에서 `install.bat -WithPyMuPDF`를 실행합니다.
    - 마지막에 항목마다 `[OK]` 또는 `[MISSING]`과 설치 방법을 출력합니다.
 5. `[MISSING]`으로 나온 것을 설치한 뒤, 확인만 다시 하려면 `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" --check`를 실행합니다.
 6. 변환: `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "C:\도면\평면도 1.pdf" --out-dir "C:\도면\출력"`. 저장소 폴더 안의 `pdf2dwg.bat`도 똑같이 쓸 수 있습니다.
@@ -142,7 +146,7 @@ python3 scripts/pdf2dwg.py --setup
 `--setup`이 하는 일은 다음과 같습니다.
 
 - `$XDG_CACHE_HOME/pdf2dwg`(없으면 `~/.cache/pdf2dwg`, Windows는 `%LOCALAPPDATA%\pdf2dwg`)에 `venv` 가상환경을 만듭니다. uv가 있으면 uv로, 없으면 `python -m venv`로 만듭니다.
-- 버전이 고정된 파이썬 패키지를 휠(wheel)로만 설치합니다.
+- 버전이 고정된 파이썬 패키지를 휠(wheel)로만 설치합니다. PyMuPDF(AGPL-3.0)는 설치하지 않습니다. `--setup --with-pymupdf`로 실행할 때만 추가됩니다(이미 설치한 환경에도 나중에 추가할 수 있습니다).
 - Tesseract 한국어·영어 모델(`tessdata_fast` 4.1.0)을 내려받아 SHA-256을 확인합니다.
 - 마지막에 `[OK]`/`[MISSING]` 점검표를 출력합니다.
 
@@ -150,8 +154,8 @@ python3 scripts/pdf2dwg.py --setup
 
 시험한 기기(macOS 27.0.1)에서 새 HOME에 설치한 결과는 다음과 같습니다.
 
-- uv 없이 설치: 설치 폴더 399 MB, pip 다운로드 캐시(`~/Library/Caches/pip`) 104 MB (두 번 측정, 같음).
-- uv로 설치: 설치 폴더 329–330 MB, uv 캐시(`~/.cache/uv`) 310–311 MB (두 번 측정).
+- uv 없이 설치: 기본 설치 폴더 341 MB(선택 PyMuPDF를 더하면 399 MB). pip 다운로드 캐시(`~/Library/Caches/pip`)는 PyMuPDF를 더한 뒤 104 MB.
+- uv로 설치: 기본 설치 폴더 270 MB(선택 PyMuPDF를 더하면 328 MB). uv 캐시(`~/.cache/uv`)는 PyMuPDF를 더한 뒤 310 MB.
 
 Python 3.11.17로도 설치·데모 변환이 같은 점수로 끝났습니다. **macOS에서 Python 3.10은 지원하지 않습니다.** 3.10용 마지막 scipy(1.15.3)가 이 기기에서 불러오기 오류를 냈기 때문입니다(설치 단계에서 바로 알립니다). Windows·Linux에서는 3.10용 휠이 PyPI에 모두 있지만 실행해 보지는 않았습니다. 패키지별 근거는 저장소 밖의 `DEPS_EVIDENCE.txt`에 있습니다.
 
@@ -179,13 +183,13 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 |---|---|
 | `--page N` | N번째 페이지만 (1부터) |
 | `--mode auto/raster/vector` | 벡터·스캔 판단을 직접 지정 |
-| `--pdf-backend pymupdf/pdfium` | PDF를 읽는 라이브러리 (기본 pymupdf) |
+| `--pdf-backend pdfium/pymupdf` | PDF를 읽는 라이브러리 (기본 pdfium. pymupdf는 `--setup --with-pymupdf`로 설치한 뒤에만) |
 | `--paper-scale 100` | 축척 분모(1:100이면 100). 벡터는 기본 1, 스캔은 OCR 실패 시 100을 **검증되지 않은 기본값**으로 씀 |
 | `--mm-per-pixel X` | 스캔 축척을 직접 측정했을 때 (`--dpi` 기준) |
 | `--dpi 124/186/248/300/372` | PDF 스캔 처리 해상도, 기본 248. 이미지 파일은 원래 픽셀 그대로 쓰고, 이미지에 DPI 정보가 있으면 그 값을, 없으면 이 값을 씀 |
 | `--lang kor+eng` | OCR 언어 |
 | `--no-ocr` | OCR 끄기 (글자와 OCR 축척 추정도 빠짐) |
-| `--template 설정.dxf` / `--template korean-autocad` | 레이어·스타일·도곽만 가져오기 / 한국어 AutoCAD 글꼴 스타일 |
+| `--template 설정.dxf` / `--template korean-autocad` | 레이어·스타일·도곽만 가져오기 / 한국어 AutoCAD 글꼴 스타일(기본 꺼짐) |
 | `--dwg-engine auto/autocad/oda/libredwg/none` | DWG 변환기 선택. auto는 AutoCAD → ODA → LibreDWG 순, none은 DXF만 |
 | `--stem 이름` | 결과 파일 이름 |
 
@@ -193,7 +197,7 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 
 **AutoCAD 연동은 시험하지 않았습니다.** 이 도구를 만든 Mac에도, GitHub 실행기에도 AutoCAD가 없습니다. 아래 사실은 Autodesk 문서로 확인한 것만 적었고, 확인하지 못한 것은 "확인 안 됨"이라고 표시했습니다.
 
-**필요 없는 것.** Windows용 AutoCAD(정식판)가 설치되어 있으면 ODA File Converter가 필요 없습니다. `--dwg-engine auto`가 `C:\Program Files\Autodesk\AutoCAD <버전>\accoreconsole.exe` 중 가장 새 버전으로 DWG를 저장합니다. 이 위치는 Autodesk 문서에 적힌 기본 위치입니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core-Console/files/AUTOCAD_CORE_CONSOLE.html). DWG 형식은 `2010`입니다.
+**필요 없는 것.** Windows용 AutoCAD(정식판)가 설치되어 있으면 ODA File Converter가 필요 없습니다. `--dwg-engine auto`가 `C:\Program Files\Autodesk\AutoCAD <버전>\accoreconsole.exe` 중 가장 새 버전으로 DWG를 저장합니다. 이 위치는 Autodesk 문서에 적힌 기본 위치입니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core-Console/files/AUTOCAD_CORE_CONSOLE.html). DWG 형식은 기본 `2010`입니다(`scripts/pdf2dwg.py`의 `AUTOCAD_DWG_VERSION`).
 
 - AutoCAD LT에 accoreconsole이 들어 있는지는 **확인 안 됨**입니다. LT 사용자는 ODA File Converter나 LibreDWG를 설치하세요.
 - Core Console 문서는 `/i`를 DWG를 여는 옵션으로만 설명합니다. 이 도구는 `/i`로 DXF를 열어 `SAVEAS`로 저장하는데, 이 방식은 **확인 안 됨**입니다.
@@ -229,7 +233,10 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 - 벡터 PDF는 AutoCAD의 `PDFIMPORT`를 먼저 쓰세요. Autodesk 문서는 PDFIMPORT가 PDF의 도형·채우기·래스터 이미지·TrueType 글자를 가져온다고 설명합니다.
 - 스캔한 PDF나 사진은 이 도구를 쓰세요. 같은 문서에 PDF 안의 래스터 이미지는 가져오지만 "래스터를 벡터로 바꾸는 기능은 지원하지 않는다"고 적혀 있습니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-1202CC8A-364F-4E93-8E86-6F476CD83C72.htm).
 
-**한국어 글꼴 템플릿.** `--template korean-autocad`(AutoCAD 명령에서는 `(setq pdf2dwg:extra-args "--template korean-autocad")`를 실행한 뒤 `PDF2DWG`)는 `Standard`와 `PDF_OCR` 글꼴 스타일을 SHX 글꼴 `romans.shx` + 큰 글꼴 `whgtxt.shx`로 바꿉니다.
+**한국어 글꼴 템플릿 (기본 꺼짐).** 켜면 `Standard`와 `PDF_OCR` 글꼴 스타일을 SHX 글꼴 `romans.shx` + 큰 글꼴 `whgtxt.shx`로 바꿉니다. 켜지 않으면 적용되지 않습니다.
+
+- 명령줄 변환에서 켜기: `--template korean-autocad`를 붙입니다.
+- AutoCAD 명령에서 켜기: 명령줄에 `(setq pdf2dwg:korean-template T)`를 입력한 뒤 `PDF2DWG`를 실행합니다. 끄려면 `(setq pdf2dwg:korean-template nil)`. 늘 켜 두려면 그 줄을 `acaddoc.lsp`(LT는 `acadltdoc.lsp`)에 넣습니다. `pdf2dwg.lsp`는 이미 정해 둔 값을 덮어쓰지 않습니다.
 
 - `whgtxt.shx`는 Autodesk 문서의 한국어 큰 글꼴 목록(whgdtxt.shx, whgtxt.shx, whtgtxt.shx, whtmtxt.shx)에 있습니다(https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-CBC3F683-06F3-4B9C-8747-D01F3C262956.htm).
 - 한국어판 AutoCAD가 기본으로 쓰는 SHX 글꼴과 큰 글꼴은 **확인 안 됨**입니다. 그래서 두 이름은 설정값입니다. `--korean-font`, `--korean-bigfont` 옵션이나 `scripts/pdf2dwg.py` 맨 위의 `KOREAN_AUTOCAD_FONT`, `KOREAN_AUTOCAD_BIGFONT`로 바꾸세요.
@@ -240,7 +247,7 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 2. 명령 프롬프트에서 `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "<저장소>\demo\plan.pdf" --out-dir "%TEMP%\p2d 시험" --dwg-engine autocad`를 실행합니다. 종료 코드 0, `plan.dwg` 생성, `plan.json`의 `dwg_reopen.exporter`가 `autocad`, `header`가 `AC1024`인지 확인합니다. 실패하면 화면 출력과 JSON을 보관합니다.
 3. AutoCAD에서 `APPLOAD`로 `%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.lsp`를 불러와 "PDF2DWG loaded" 메시지가 나오는지 봅니다.
 4. `PDF2DWG` → `demo\plan.pdf` 선택 → 잠시 뒤 도면이 열리고 벽 선과 STUDIO·LIBRARY·OFFICE, 9600·7200 글자가 보이는지, PDF 옆에 `plan_pdf2dwg_<시각>` 폴더와 `pdf2dwg-exit.txt`(내용 0)가 생겼는지 확인합니다.
-5. 명령줄에 `(setq pdf2dwg:extra-args "--template korean-autocad")`를 입력한 뒤, 이름에 한글과 공백이 있는 폴더·파일(예: `C:\시험 폴더\평면 도.pdf`)로 `PDF2DWG`를 다시 실행합니다. 열린 도면의 `STYLE`에서 `romans.shx` + `whgtxt.shx`가 보이는지, 한글 글자가 깨지지 않는지 확인합니다. 어느 단계가 실패했는지 알려 주세요.
+5. 명령줄에 `(setq pdf2dwg:korean-template T)`를 입력한 뒤, 이름에 한글과 공백이 있는 폴더·파일(예: `C:\시험 폴더\평면 도.pdf`)로 `PDF2DWG`를 다시 실행합니다. 열린 도면의 `STYLE`에서 `romans.shx` + `whgtxt.shx`가 보이는지, 한글 글자가 깨지지 않는지 확인합니다. 어느 단계가 실패했는지 알려 주세요.
 
 ### 데모와 벤치마크 실행
 
@@ -264,16 +271,16 @@ cd bench
 
   정답 레이어는 `--reference-layer`, 후보 레이어는 `--candidate-layer`, 방 이름 레이어는 `--room-layer`(기본 `ROOM_LABEL`)로 고릅니다. 치수 정답은 정답 DXF의 DIMENSION 개체입니다.
 - `make_controls.py`: 빈 DXF, 이미지만 넣은 DXF, 시드 고정 무작위 선, (`--potrace`) Potrace 변환을 대조군으로 만듭니다.
-- 데모 다시 만들기: `"$PY" demo/generate.py <새 폴더> [--vector-pdf <새 폴더>/plan-vector.pdf]`. PDF 파일 ID 같은 메타데이터는 매번 달라지지만, 이미지 픽셀과 DXF 개체는 같게 나옵니다.
+- 데모 다시 만들기: `"$PY" demo/generate.py <새 폴더> [--vector-pdf <새 폴더>/plan-vector.pdf]`. PyMuPDF가 필요 없습니다. 같은 기기에서는 PDF 파일이 바이트까지 같게 나왔고, 시험에서는 이미지 픽셀과 DXF 개체를 비교합니다.
 - `.github/workflows/windows.yml`은 위 과정을 GitHub의 windows-latest와 macos-latest에서 돌립니다. Windows 작업에서 확인하는 것은 다음과 같습니다.
-  - Tesseract 설치(Chocolatey), `install.bat`, 한글·공백 출력 폴더로 두 라이브러리 변환, 벡터 데모, 벤치마크.
+  - Tesseract 설치(Chocolatey), 기본 `install.bat`(PyMuPDF가 없는지, `--pdf-backend pymupdf`가 종료 코드 2로 거부되는지 확인), 그다음 `install.bat -WithPyMuPDF`로 선택 라이브러리를 더하고 한글·공백 출력 폴더로 두 라이브러리 변환, 벡터 데모, 벤치마크.
   - 결과 DXF·JSON을 실행 결과물(artifact)로 올립니다.
   - ODA File Converter는 기본으로 설치하지 않으므로 "DWG writer not available in CI"로 기록됩니다. 수동 실행 때 `try_oda`를 켜면 winget 설치를 시도하는데, 이는 ODA 패키지 약관 동의를 대신하는 것이므로 기본값은 꺼짐입니다.
   - 이 작업 파일도 아직 실행해 보지 않았습니다.
 
 ### 라이선스
 
-이 프로젝트의 라이선스는 아직 정하지 않았습니다(`LICENSE_TODO`). 사용하는 외부 소프트웨어와 그 라이선스(특히 PyMuPDF의 AGPL-3.0과 대안인 pypdfium2)는 `THIRD_PARTY.md`를 보세요. 이 저장소에는 외부 바이너리·모델 파일이 들어 있지 않습니다.
+MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없습니다. 선택 사항인 PyMuPDF(AGPL-3.0 또는 Artifex 상용 라이선스)는 `--setup --with-pymupdf`(Windows: `install.bat -WithPyMuPDF`)로 직접 켤 때만 설치되며, 그 경우 PyMuPDF의 라이선스 조건을 따릅니다. 사용하는 외부 소프트웨어와 그 라이선스는 `THIRD_PARTY.md`를 보세요. 이 저장소에는 외부 바이너리·모델 파일이 들어 있지 않습니다.
 
 ---
 
@@ -292,12 +299,12 @@ A local tool that turns PDF drawings (vector PDFs or scanned floor plans) and pl
 - Scanned PDFs and images: deskew → binarize → line detection and skeletonization → lines/polylines. Tesseract OCR (Korean + English) reads labels and numbers into editable TEXT. When dimension numbers agree with the spacing of dimension marks, they are used to estimate the scale (mm per pixel) separately in x and y. Perspective distortion in phone photos is not corrected.
 - Layers: `PDF_VECTOR`, `SCAN_LINE`, `SCAN_CURVE`, `POSSIBLE_WALL_EDGE` (a wall-candidate hypothesis only), `TEXT`, `DIM_TEXT`, `TITLE_FRAME`.
 - Saves and audits the DXF with ezdxf, then writes the DWG with the first working writer in the order **AutoCAD (accoreconsole) → ODA File Converter → LibreDWG**. If one fails, the next is tried. With none installed it writes the DXF only and says so. The DWG is decoded back to DXF to check entity count and audit; when no DWG reader is installed, only the file header is checked. The checks are recorded in the accompanying JSON.
-- `--template` copies only layers, text styles, dimension styles and paperspace frames named `TITLE_FRAME`/`SHEET_BORDER` from an existing DXF/DWG. It never imports the template's modelspace geometry. `--template korean-autocad` sets a Korean AutoCAD text style (see "AutoCAD users").
-- `--pdf-backend` selects the PDF library: `pymupdf` (default, AGPL-3.0) or `pdfium` (pypdfium2, declared BSD-3-Clause and Apache-2.0 in its package metadata). See "Choosing the PDF library".
+- `--template` copies only layers, text styles, dimension styles and paperspace frames named `TITLE_FRAME`/`SHEET_BORDER` from an existing DXF/DWG. It never imports the template's modelspace geometry. `--template korean-autocad` sets a Korean AutoCAD text style. This template is off by default (how to turn it on: see "AutoCAD users").
+- PDFs are read with `pdfium` by default (pypdfium2, declared BSD-3-Clause and Apache-2.0 in its package metadata). `pymupdf` (AGPL-3.0) is an optional back end that must be installed separately. The default install contains no AGPL package. See "Choosing the PDF library".
 
 ### Measured limits (one real scanned floor plan)
 
-These numbers were measured on one real architectural floor-plan scan (the PDF holds only JPEG strips at about 124 ppi, no fonts, no vectors), using a human-drafted CAD file of the same plan as ground truth. That drawing belongs to a third party and is **not included** in this repository. They come from one drawing and are not a guarantee for other drawings. The conversion algorithm that produced them is the same as `scripts/pdf2dwg.py` here. With this version (dependency clean-up, Windows support) the same plan was converted again with default settings and scored with the same scorer: line F1 and dimension values matched to the last digit (F1@50 0.4954358272334277, F1@100 0.621930028119068, dimensions 13/36).
+These numbers were measured on one real architectural floor-plan scan (the PDF holds only JPEG strips at about 124 ppi, no fonts, no vectors), using a human-drafted CAD file of the same plan as ground truth. That drawing belongs to a third party and is **not included** in this repository. They come from one drawing and are not a guarantee for other drawings. The conversion algorithm that produced them is the same as `scripts/pdf2dwg.py` here. The numbers in 1) below were measured with the PyMuPDF path (the default at the time); after the dependency clean-up, `--pdf-backend pymupdf` reproduced them to the last digit (F1@50 0.4954358272334277, F1@100 0.621930028119068, dimensions 13/36). **With the current default, pdfium, the same plan scores** F1@50 0.503 (precision 0.407, recall 0.659), F1@100 0.636 (precision 0.489, recall 0.910), room names 1/16, dimension values 16/36, 5,367 entities, 0 audit errors. A re-run without options in a default install (no PyMuPDF) gave the same values.
 
 **1) The original scan, converted as is (scale estimated by OCR)**
 
@@ -343,33 +350,37 @@ The CAD file of the same plan was plotted at 1:100 on a 440 × 316 mm page into 
 
 ### Choosing the PDF library (`--pdf-backend`)
 
-PyMuPDF is licensed under the GNU AGPL-3.0 or an Artifex commercial licence. To inform the licence decision, a pypdfium2 (PDFium) path doing the same work was added and compared. **The project licence is still undecided; what follows is a measurement, not a decision.**
+The default is `pdfium` (pypdfium2). PyMuPDF is licensed under the GNU AGPL-3.0 or an Artifex commercial licence, so it is **optional**. The default install (`--setup`, `install.bat`) does not install it. The complete package list of the default environment and every package's licence metadata, with no AGPL licence among them, are recorded in `DEFAULT_ENV_LICENSES.txt`, outside the repository.
+
+- To use PyMuPDF you must turn it on: install it with `python3 scripts/pdf2dwg.py --setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), then convert with `--pdf-backend pymupdf`. Without that install, `--pdf-backend pymupdf` prints the install command and stops with exit code 2. An environment with PyMuPDF installed is subject to PyMuPDF's AGPL-3.0 (or Artifex commercial) terms (`THIRD_PARTY.md`).
 
 - pypdfium2 can do **both page rasterising and vector line/text extraction**. A synthetic test PDF covered rectangles, a quad, a circle, a Bézier curve, text at 0° and 90°, a scaled form XObject, and pages rotated 90° and 270°. The two back ends differed by at most 0.0000 mm at any line vertex, and the text was identical. One difference: PDFium yields rectangles as 4 LINEs where PyMuPDF yields one closed polyline.
 - On one real scanned plan (not included): PyMuPDF F1@50 0.4954, F1@100 0.6219, dimensions 13/36, room names 0/16. PDFium F1@50 0.5028, F1@100 0.6358, dimensions 16/36, room names 1/16. That is one drawing only. Full table and commands are in `BACKEND_COMPARISON.md`, outside the repository.
 - On the synthetic demo both score practically the same (table below).
-- The converter imports only the library you select. However, `--setup` currently installs both, and the demo generator (`demo/generate.py`) and the benchmark control generator (`bench/make_controls.py`) still use PyMuPDF.
+- The converter imports only the library you select. The demo generator (`demo/generate.py`) and the benchmark control generator (`bench/make_controls.py`) also work without PyMuPDF, using pypdfium2.
 
 ### Synthetic demo (included, measured)
 
 `demo/` contains only a **fictional floor plan** produced by `demo/generate.py`: a 9,600 × 7,200 mm outline, three rooms (STUDIO, LIBRARY, OFFICE), two doors and four dimensions, drawn at 1:50. The script writes a PDF that is a single 300 dpi grayscale image (`demo/plan.pdf`) and the ground-truth CAD (`demo/reference.dxf`, with walls, a door block, room labels and associative dimensions). With `--vector-pdf <path>` it also writes a vector PDF of the same sheet.
 
+In this version the generator rasterises with PDFium instead of PyMuPDF, so `demo/plan.pdf` was regenerated. The drawing content (92 line segments with their positions and widths, 7 text strings with their font and positions) and the image size (2953 × 2363 px) are the same, but because a different renderer draws it, 94,377 of 6,977,939 pixels (1.35 %) changed grey value. `demo/reference.dxf` is unchanged. The table below was measured with the new `plan.pdf`.
+
 Results from a fresh temporary HOME, from setup through conversion and benchmark (macOS 27.0.1, Apple Silicon arm64, Python 3.14.8). Setup was run once without uv (`python -m venv` + pip) and once with uv; the scores were identical. The raster demo was converted in auto mode with no options, the vector demo with `--paper-scale 50`.
 
 | Candidate | F1@50 mm | F1@100 mm | Room names | Dimension values | Native dims | Composite | Audit errors | DWG reopen |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| This converter, raster PDF, pymupdf | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | OK |
-| This converter, raster PDF, pdfium | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | OK |
-| This converter, vector PDF, pymupdf | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
-| This converter, vector PDF, pdfium | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
+| This converter, raster PDF, pdfium (default) | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | OK |
+| This converter, raster PDF, pymupdf (optional) | 0.939 | 0.941 | 3/3 | 4/4 | 0/4 | 0.970 | 0 | OK |
+| This converter, vector PDF, pdfium (default) | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
+| This converter, vector PDF, pymupdf (optional) | 0.986 | 0.988 | 3/3 | 4/4 | 0/4 | 0.994 | 0 | — |
 | Reference vs itself (positive control) | 1.000 | 1.000 | 3/3 | 4/4 | 4/4 | 1.000 | 0 | — |
 | Empty DXF | 0.000 | 0.000 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
 | Image-only DXF | 0.000 | 0.000 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
 | Seeded random lines | 0.047 | 0.099 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
-| Stock Potrace | 0.946 | 0.947 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
+| Stock Potrace | 0.944 | 0.945 | 0/3 | 0/4 | 0/4 | 0.000 | 0 | — |
 
-- Raster demo: OCR read the horizontal "9600" dimension and set the scale to 5.1227 mm/px (processed at 248 dpi) on its own. No vertical dimension was read, so the y axis reused the x value. The unaligned outline measured 9,605.9 × 7,203.6 mm (error 5.9 × 3.6 mm). The output has 151 entities (149 with pdfium). The DWG was written by ODA File Converter and read back with LibreDWG.
-- Vector demo: outline error 0.002 × 0.003 mm.
+- Raster demo (pdfium): OCR read the two horizontal "9600" dimensions (top and bottom) and set the scale to 5.12 mm/px (processed at 248 dpi) on its own. No vertical dimension was read, so the y axis reused the x value. The unaligned outline measured 9,600.8 × 7,199.8 mm (error 0.8 × 0.2 mm). The output has 147 entities (also 147 with pymupdf). The DWG was written by ODA File Converter and read back with LibreDWG.
+- Vector demo: outline error 0.002 × 0.002 mm (pymupdf 0.002 × 0.003 mm).
 - **This demo is a very clean, simple synthetic drawing and is far easier than the real scan above. Do not read the demo scores as real-world performance.** Its purpose is to prove that setup, conversion and scoring run end to end.
 - On line overlap alone, Potrace scores slightly higher than this converter on the clean raster demo. The converter's difference is the editable text (room names, dimension values) and the millimetre scale.
 - "Composite" is the harmonic mean of F1 at 100 mm and the combined recall of room names and dimension values.
@@ -398,7 +409,7 @@ Results from a fresh temporary HOME, from setup through conversion and benchmark
 4. Get this repository (unzip, or `git clone`) and double-click `install.bat` in its folder. The installer does the following:
    - finds Python;
    - copies the converter to `%LOCALAPPDATA%\pdf2dwg\app`;
-   - creates the environment in `%LOCALAPPDATA%\pdf2dwg\venv`, installs the pinned packages and downloads the OCR models;
+   - creates the environment in `%LOCALAPPDATA%\pdf2dwg\venv`, installs the pinned packages and downloads the OCR models. PyMuPDF (AGPL-3.0) is not installed; to add the optional back end, run `install.bat -WithPyMuPDF` from a command prompt;
    - ends by printing `[OK]` or `[MISSING]` with an install hint for each item.
 5. After installing anything marked `[MISSING]`, re-run only the check with `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" --check`.
 6. Convert: `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "C:\plans\floor plan 1.pdf" --out-dir "C:\plans\output"`. The `pdf2dwg.bat` in the repository folder works the same way.
@@ -418,7 +429,7 @@ python3 scripts/pdf2dwg.py --setup
 `--setup` does the following:
 
 - Creates a `venv` environment in `$XDG_CACHE_HOME/pdf2dwg` (or `~/.cache/pdf2dwg`; on Windows `%LOCALAPPDATA%\pdf2dwg`), with uv when it is on PATH and with `python -m venv` otherwise.
-- Installs the version-pinned Python packages from wheels only.
+- Installs the version-pinned Python packages from wheels only. PyMuPDF (AGPL-3.0) is not installed; it is added only by `--setup --with-pymupdf` (which also works on an existing install).
 - Downloads the Tesseract Korean and English models (`tessdata_fast` 4.1.0) and checks their SHA-256.
 - Prints an `[OK]`/`[MISSING]` checklist at the end.
 
@@ -426,8 +437,8 @@ If the Python you run is outside the supported range, uv (when present) finds or
 
 On the test machine (macOS 27.0.1), fresh-HOME installs measured:
 
-- Without uv: 399 MB for the install folder, plus 104 MB of pip download cache (`~/Library/Caches/pip`), the same in two runs.
-- With uv: 329–330 MB for the install folder, plus 310–311 MB of uv cache (`~/.cache/uv`), across two runs.
+- Without uv: 341 MB for the default install folder (399 MB with the optional PyMuPDF added). The pip download cache (`~/Library/Caches/pip`) was 104 MB after adding PyMuPDF.
+- With uv: 270 MB for the default install folder (328 MB with the optional PyMuPDF added). The uv cache (`~/.cache/uv`) was 310 MB after adding PyMuPDF.
 
 Python 3.11.17 also completed setup and the demo conversion with identical scores. **Python 3.10 is not supported on macOS**: the last scipy release for 3.10 (1.15.3) failed to import on this machine, and setup reports this immediately. On Windows and Linux, PyPI has 3.10 wheels for every pin, but this was not run. Per-package evidence is in `DEPS_EVIDENCE.txt`, outside the repository.
 
@@ -455,13 +466,13 @@ Main options:
 |---|---|
 | `--page N` | Only page N (1-based) |
 | `--mode auto/raster/vector` | Force vector or scan handling |
-| `--pdf-backend pymupdf/pdfium` | PDF library (default pymupdf) |
+| `--pdf-backend pdfium/pymupdf` | PDF library (default pdfium; pymupdf only after `--setup --with-pymupdf`) |
 | `--paper-scale 100` | Scale denominator (100 for 1:100). Vector default 1; for scans, 100 is used as an **unverified fallback** when OCR calibration fails |
 | `--mm-per-pixel X` | Measured scan calibration at the chosen `--dpi` |
 | `--dpi 124/186/248/300/372` | PDF scan processing resolution, default 248. Image files keep their own pixels and use their DPI tag when present, otherwise this value |
 | `--lang kor+eng` | OCR languages |
 | `--no-ocr` | Disable OCR (also disables text and OCR scale estimation) |
-| `--template settings.dxf` / `--template korean-autocad` | Import layers, styles and frames only / Korean AutoCAD text style |
+| `--template settings.dxf` / `--template korean-autocad` | Import layers, styles and frames only / Korean AutoCAD text style (off by default) |
 | `--dwg-engine auto/autocad/oda/libredwg/none` | DWG writer. auto = AutoCAD → ODA → LibreDWG; none = DXF only |
 | `--stem NAME` | Output file name |
 
@@ -469,7 +480,7 @@ Main options:
 
 **The AutoCAD integration is untested.** There is no AutoCAD on the build Mac or on GitHub runners. The facts below are only those confirmed in Autodesk documentation; anything not confirmed is marked "unverified".
 
-**What you do not need.** With full AutoCAD for Windows installed, ODA File Converter is not needed. `--dwg-engine auto` saves the DWG with the newest `C:\Program Files\Autodesk\AutoCAD <release>\accoreconsole.exe`. That is the default location given by Autodesk (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core-Console/files/AUTOCAD_CORE_CONSOLE.html). The DWG format is `2010`.
+**What you do not need.** With full AutoCAD for Windows installed, ODA File Converter is not needed. `--dwg-engine auto` saves the DWG with the newest `C:\Program Files\Autodesk\AutoCAD <release>\accoreconsole.exe`. That is the default location given by Autodesk (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core-Console/files/AUTOCAD_CORE_CONSOLE.html). The DWG format is `2010` by default (`AUTOCAD_DWG_VERSION` in `scripts/pdf2dwg.py`).
 
 - Whether AutoCAD LT includes accoreconsole is **unverified**. LT users should install ODA File Converter or LibreDWG.
 - The Core Console documentation describes `/i` only as opening a DWG. This tool opens the DXF with `/i` and saves it with `SAVEAS`, which is **unverified**.
@@ -505,7 +516,10 @@ AutoCAD does not respond while it waits. If the converter is not installed, a me
 - For vector PDFs, try AutoCAD's own `PDFIMPORT` first. Autodesk documents that it imports the geometry, fills, raster images and TrueType text of a PDF.
 - For scans and photos, use this tool. The same page says AutoCAD imports a PDF's raster images "but it doesn't support raster-to-vector conversion" (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-1202CC8A-364F-4E93-8E86-6F476CD83C72.htm).
 
-**Korean font template.** `--template korean-autocad` sets the `Standard` and `PDF_OCR` text styles to the SHX font `romans.shx` with the big font `whgtxt.shx`. In AutoCAD, run `(setq pdf2dwg:extra-args "--template korean-autocad")` and then `PDF2DWG`.
+**Korean font template (off by default).** When turned on, it sets the `Standard` and `PDF_OCR` text styles to the SHX font `romans.shx` with the big font `whgtxt.shx`. Nothing is changed unless you turn it on.
+
+- Command line: add `--template korean-autocad`.
+- AutoCAD command: enter `(setq pdf2dwg:korean-template T)` and then run `PDF2DWG`. Turn it off with `(setq pdf2dwg:korean-template nil)`. To keep it on, put that line in `acaddoc.lsp` (LT: `acadltdoc.lsp`); `pdf2dwg.lsp` does not overwrite a value that is already set.
 
 - `whgtxt.shx` is in Autodesk's list of Korean big fonts (whgdtxt.shx, whgtxt.shx, whtgtxt.shx, whtmtxt.shx) (https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-CBC3F683-06F3-4B9C-8747-D01F3C262956.htm).
 - Which SHX font and big font Korean AutoCAD uses by default is **unverified**, so both names are settings. Change them with `--korean-font` and `--korean-bigfont`, or with `KOREAN_AUTOCAD_FONT` and `KOREAN_AUTOCAD_BIGFONT` at the top of `scripts/pdf2dwg.py`.
@@ -516,7 +530,7 @@ AutoCAD does not respond while it waits. If the converter is not installed, a me
 2. In a command prompt run `"%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.bat" "<repository>\demo\plan.pdf" --out-dir "%TEMP%\p2d test" --dwg-engine autocad`. Expect exit code 0, a `plan.dwg`, and in `plan.json` `dwg_reopen.exporter` = `autocad` and `header` = `AC1024`. If it fails, keep the console output and the JSON.
 3. In AutoCAD, `APPLOAD` `%LOCALAPPDATA%\pdf2dwg\app\pdf2dwg.lsp` and check for the "PDF2DWG loaded" message.
 4. Run `PDF2DWG` and pick `demo\plan.pdf`. After a short wait the drawing should open with the wall lines and the texts STUDIO, LIBRARY, OFFICE, 9600 and 7200. A folder `plan_pdf2dwg_<timestamp>` with `pdf2dwg-exit.txt` (content 0) should appear next to the PDF.
-5. Enter `(setq pdf2dwg:extra-args "--template korean-autocad")` and run `PDF2DWG` again on a file whose folder and name contain Korean letters and spaces (for example `C:\시험 폴더\평면 도.pdf`). Check that `STYLE` shows `romans.shx` + `whgtxt.shx` and that Korean text is not garbled. Report which step failed.
+5. Enter `(setq pdf2dwg:korean-template T)` and run `PDF2DWG` again on a file whose folder and name contain Korean letters and spaces (for example `C:\시험 폴더\평면 도.pdf`). Check that `STYLE` shows `romans.shx` + `whgtxt.shx` and that Korean text is not garbled. Report which step failed.
 
 ### Running the demo and benchmark
 
@@ -540,13 +554,13 @@ cd bench
 
   Choose reference layers with `--reference-layer`, candidate layers with `--candidate-layer`, and room-label layers with `--room-layer` (default `ROOM_LABEL`). Dimension ground truth comes from the DIMENSION entities in the reference.
 - `make_controls.py` builds the controls: empty DXF, image-only DXF, seeded random lines, and (with `--potrace`) a Potrace trace.
-- Regenerate the demo with `"$PY" demo/generate.py <new folder> [--vector-pdf <new folder>/plan-vector.pdf]`. PDF metadata such as the file ID changes on each run; the image pixels and DXF entities come out the same.
+- Regenerate the demo with `"$PY" demo/generate.py <new folder> [--vector-pdf <new folder>/plan-vector.pdf]`. PyMuPDF is not needed. On the same machine the PDFs came out byte-identical; the tests compare image pixels and DXF entities.
 - `.github/workflows/windows.yml` runs this on GitHub's windows-latest and macos-latest. The Windows job does the following:
-  - installs Tesseract (Chocolatey), runs `install.bat`, converts with both PDF libraries into a Korean folder name with spaces, converts the vector demo and runs the bench;
+  - installs Tesseract (Chocolatey), runs the default `install.bat` (checks that PyMuPDF is absent and that `--pdf-backend pymupdf` is refused with exit code 2), then adds the optional back end with `install.bat -WithPyMuPDF`, converts with both PDF libraries into a Korean folder name with spaces, converts the vector demo and runs the bench;
   - uploads the DXF and JSON files as artifacts;
   - does not install ODA File Converter by default, so it records "DWG writer not available in CI". The manual `try_oda` input tries a winget install, which accepts ODA's package terms on your behalf, so it is off by default;
   - has not been run yet.
 
 ### License
 
-The project licence has not been chosen yet (`LICENSE_TODO`). For the third-party software used and its licences (note PyMuPDF's AGPL-3.0 and the pypdfium2 alternative), see `THIRD_PARTY.md`. This repository contains no third-party binaries or model files.
+MIT License (`LICENSE`). The default install contains no AGPL package. The optional PyMuPDF back end (AGPL-3.0 or Artifex commercial licence) is installed only when you turn it on with `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), and is then subject to its own licence. For the third-party software used and its licences, see `THIRD_PARTY.md`. This repository contains no third-party binaries or model files.

@@ -38,16 +38,17 @@ CACHE_ROOT = cache_root()
 VENV_DIR = CACHE_ROOT / 'venv'
 RUNTIME_PYTHON = VENV_DIR / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 TESSDATA_DIR = CACHE_ROOT / 'tessdata'
-SETUP_MARKER = CACHE_ROOT / '.runtime-v2-ready'
+SETUP_MARKER = CACHE_ROOT / '.runtime-v3-ready'
 OCR_MODELS = {
     'eng': '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2',
     'kor': '6b85e11d9bbf07863b97b3523b1b112844c43e713df8b66418a081fd1060b3b2',
 }
 # Every pin has a wheel for CPython 3.10-3.14 on Windows x64, macOS arm64/x86_64 and Linux x86_64
 # (checked against PyPI file lists; numpy, scipy and scikit-image need a separate pin for 3.10).
+# The default runtime contains no AGPL package. PDFs are read with pypdfium2 (PDFium).
 RUNTIME_DEPS = (
     'ezdxf==1.4.5', 'lazy-loader==0.6', 'opencv-python==5.1.0.95', 'packaging==26.4',
-    'pillow==12.3.0', 'pymupdf==1.28.2', 'pyparsing==3.3.4', 'pypdfium2==5.16.0',
+    'pillow==12.3.0', 'pyparsing==3.3.4', 'pypdfium2==5.16.0',
     'typing-extensions==4.16.0',
     'fonttools==4.65.0; python_version < "3.11"', 'fonttools==4.69.1; python_version >= "3.11"',
     'imageio==2.38.0; python_version < "3.11"', 'imageio==2.39.0; python_version >= "3.11"',
@@ -59,6 +60,8 @@ RUNTIME_DEPS = (
     'tifffile==2025.5.10; python_version < "3.11"', 'tifffile==2026.3.3; python_version == "3.11"',
     'tifffile==2026.12.12; python_version >= "3.12"',
 )
+# Optional PDF back end, licensed AGPL-3.0 (or Artifex commercial). Installed only by --setup --with-pymupdf.
+OPTIONAL_PYMUPDF = 'pymupdf==1.28.2'
 # Korean AutoCAD text style for --template korean-autocad (also --korean-font / --korean-bigfont).
 # whgtxt.shx is in Autodesk's list of Korean big fonts; which SHX font and big font Korean AutoCAD itself
 # uses by default is UNVERIFIED, so both are settings here. Change them if your installation differs.
@@ -166,7 +169,13 @@ def check_report(tools=None):
     if tools['dxf2dwg'] and tools['dwg2dxf']:
         writers.append(f"libredwg={tools['dxf2dwg']}")
     line('DWG writer', ', '.join(writers), 'none found, only DXF will be written. Install one of: ' + install_hint('dwg'))
+    print(f'  [{"OK" if pymupdf_installed() else "OPTIONAL"}] PyMuPDF back end (AGPL-3.0): '
+          f'{"installed" if pymupdf_installed() else "not installed, the default pdfium back end is used"}')
     return bool(tools['tesseract'] and writers)
+
+
+def pymupdf_installed():
+    return bool(glob.glob(str(VENV_DIR / '**' / 'site-packages' / 'pymupdf-*.dist-info'), recursive=True))
 
 
 def runtime_ready():
@@ -204,12 +213,29 @@ def step(args):
     subprocess.run([str(a) for a in args], check=True)
 
 
-def setup_runtime():
+def install_packages(packages):
+    uv = shutil.which('uv')
+    if uv:
+        step([uv, 'pip', 'install', '--no-config', '--only-binary', ':all:', '--python', RUNTIME_PYTHON, *packages])
+    else:
+        step([RUNTIME_PYTHON, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
+              '--only-binary=:all:', *packages])
+
+
+def add_pymupdf():
+    # Opt-in only: PyMuPDF is AGPL-3.0 (or Artifex commercial licence).
+    install_packages([OPTIONAL_PYMUPDF])
+    step([RUNTIME_PYTHON, '-I', '-c', 'import pymupdf'])
+
+
+def setup_runtime(with_pymupdf=False):
     import hashlib
     from urllib.request import urlopen
 
     with setup_lock():
         if runtime_ready():
+            if with_pymupdf and not pymupdf_installed():
+                add_pymupdf()
             print(f'PDF-to-DWG runtime ready: {CACHE_ROOT}')
             return
         if VENV_DIR.exists():
@@ -221,8 +247,6 @@ def setup_runtime():
             low = '.'.join(map(str, SUPPORTED_PYTHON[0]))
             request = sys.executable if supported(sys.version_info) else f'>={low},<3.15'
             step([uv, 'venv', '--no-config', '--no-project', '--python', request, VENV_DIR])
-            step([uv, 'pip', 'install', '--no-config', '--only-binary', ':all:', '--python', RUNTIME_PYTHON,
-                  *RUNTIME_DEPS])
         else:
             if not supported(sys.version_info):
                 low = '.'.join(map(str, SUPPORTED_PYTHON[0]))
@@ -232,10 +256,11 @@ def setup_runtime():
                 step([sys.executable, '-m', 'venv', VENV_DIR])
             except subprocess.CalledProcessError as exc:
                 raise RuntimeError('python -m venv failed. On Debian/Ubuntu install the python3-venv package') from exc
-            step([RUNTIME_PYTHON, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
-                  '--only-binary=:all:', *RUNTIME_DEPS])
+        install_packages(RUNTIME_DEPS)
         step([RUNTIME_PYTHON, '-I', '-c',
-              'import cv2, ezdxf, numpy, pymupdf, pypdfium2; from skimage.morphology import skeletonize'])
+              'import cv2, ezdxf, numpy, pypdfium2; from skimage.morphology import skeletonize'])
+        if with_pymupdf:
+            add_pymupdf()
         TESSDATA_DIR.mkdir(exist_ok=True)
         for lang, expected in OCR_MODELS.items():
             filename = f'{lang}.traineddata'
@@ -277,9 +302,9 @@ def launch(argv):
             code = subprocess.call([sys.executable, '-X', 'utf8', '-I', str(Path(__file__).resolve()), *argv])
         done_file.write_text(f'{code}\n', encoding='utf-8')
         return code
-    if argv == ['--setup']:
+    if argv in (['--setup'], ['--setup', '--with-pymupdf'], ['--with-pymupdf', '--setup']):
         try:
-            setup_runtime()
+            setup_runtime(with_pymupdf='--with-pymupdf' in argv)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
             print(f'PDF-to-DWG setup failed: {exc}', file=sys.stderr)
             check_report()
@@ -1100,20 +1125,22 @@ def publish(product, dest):
 def main():
     global TESSERACT
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.epilog = ('First-time setup: run this script with --setup and nothing else. '
+    parser.epilog = ('First-time setup: run this script with --setup and nothing else '
+                     '(--setup --with-pymupdf also installs the optional AGPL-3.0 PyMuPDF back end). '
                      '--check lists missing tools. Exit codes: 0 ok, 1 conversion error, 2 usage or missing tool, '
                      '3 runtime not set up.')
     parser.add_argument('pdf',type=Path,help='PDF, or a PNG/JPG/TIFF/BMP image of a plan')
     parser.add_argument('--out-dir',type=Path,default=Path.cwd())
     parser.add_argument('--stem',help='Output base name, default is the input stem')
     parser.add_argument('--template',help='DXF/DWG settings and explicitly marked paper frames, '
-                        'or "korean-autocad" for the built-in Korean AutoCAD text style')
+                        'or "korean-autocad" for the built-in Korean AutoCAD text style (off unless given)')
     parser.add_argument('--korean-font',default=KOREAN_AUTOCAD_FONT,help='SHX font for --template korean-autocad')
     parser.add_argument('--korean-bigfont',default=KOREAN_AUTOCAD_BIGFONT,help='Big font for --template korean-autocad')
     parser.add_argument('--page',type=int,help='One-based page number, default is all pages')
     parser.add_argument('--mode',choices=['auto','raster','vector'],default='auto')
-    parser.add_argument('--pdf-backend',choices=['pymupdf','pdfium'],default='pymupdf',
-                        help='Library used to read PDFs: PyMuPDF (AGPL-3.0) or pypdfium2/PDFium (BSD-3-Clause/Apache-2.0)')
+    parser.add_argument('--pdf-backend',choices=['pdfium','pymupdf'],default='pdfium',
+                        help='Library used to read PDFs: pypdfium2/PDFium (default, BSD-3-Clause/Apache-2.0) or the '
+                        'optional PyMuPDF (AGPL-3.0, installed only by --setup --with-pymupdf)')
     parser.add_argument('--paper-scale',type=positive_float,default=None,
                         help='Model-to-paper ratio. Defaults to 1 for vectors, 100 as an unverified scan fallback.')
     parser.add_argument('--mm-per-pixel',type=positive_float,help='Measured raster calibration at --dpi')
@@ -1143,6 +1170,12 @@ def main():
             parser.error('template must be a DXF, a DWG or "korean-autocad"')
     if args.tessdata:
         args.tessdata=args.tessdata.resolve(strict=True)
+    if args.pdf_backend=='pymupdf' and args.pdf.suffix.lower()=='.pdf':
+        import importlib.util
+        if importlib.util.find_spec('pymupdf') is None:
+            parser.error('--pdf-backend pymupdf needs the optional PyMuPDF package (AGPL-3.0), which is not '
+                         f'installed. Install it with: python "{Path(__file__).resolve()}" --setup --with-pymupdf '
+                         '-- or use the default --pdf-backend pdfium')
     stem=args.stem or args.pdf.stem
     if Path(stem).name!=stem or stem in ('.','..'):
         parser.error('stem must be a file name')

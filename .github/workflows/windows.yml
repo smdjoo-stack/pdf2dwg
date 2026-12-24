@@ -1,6 +1,8 @@
 name: windows-and-macos
 
 # Install, convert the synthetic demo (raster and vector, both PDF back ends) and run the bench.
+# The default install (pdfium back end, no AGPL package) is tested first; the optional PyMuPDF back end
+# (AGPL-3.0) is then added with install.bat -WithPyMuPDF / --setup --with-pymupdf and tested as well.
 # The workflow stores nothing private. ODA File Converter is NOT installed by default: its download is a licence-bound
 # freeware installer, so the default run tests DXF output and records "DWG writer not available in CI".
 # Set try_oda=true when starting the workflow by hand only if you accept ODA's terms for CI use.
@@ -42,9 +44,23 @@ jobs:
         shell: pwsh
         run: winget install --id ODA.ODAFileConverter --silent --accept-package-agreements --accept-source-agreements
 
-      - name: install.bat (runs install.ps1 under Windows PowerShell 5.1)
+      - name: install.bat (runs install.ps1 under Windows PowerShell 5.1; default install, no PyMuPDF)
         shell: cmd
         run: install.bat
+
+      - name: Default install has no PyMuPDF; --pdf-backend pymupdf is refused with exit 2
+        shell: pwsh
+        run: |
+          $py = Join-Path $env:LOCALAPPDATA 'pdf2dwg\venv\Scripts\python.exe'
+          & $py -I -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('pymupdf') is not None)"
+          if ($LASTEXITCODE -ne 0) { throw 'PyMuPDF is installed by the default setup' }
+          & .\pdf2dwg.bat demo\plan.pdf --out-dir (Join-Path $env:RUNNER_TEMP 'refused') --pdf-backend pymupdf
+          if ($LASTEXITCODE -ne 2) { throw "expected exit 2, got $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+      - name: Optional back end - install.bat -WithPyMuPDF
+        shell: cmd
+        run: install.bat -WithPyMuPDF
 
       - name: Convert demo (Korean folder name with spaces, both PDF back ends)
         shell: pwsh
@@ -98,16 +114,16 @@ jobs:
           python-version: '3.12'
       - name: Tools
         run: brew install tesseract libredwg
-      - name: Setup
+      - name: Setup (default, no PyMuPDF)
         run: python scripts/pdf2dwg.py --setup
       - name: Convert demo and run bench
         run: |
           set -e
           OUT="$RUNNER_TEMP/out 한글 폴더"
           PY="$HOME/.cache/pdf2dwg/venv/bin/python"
-          for b in pymupdf pdfium; do
-            python scripts/pdf2dwg.py demo/plan.pdf --out-dir "$OUT/$b" --pdf-backend "$b"
-          done
+          python scripts/pdf2dwg.py demo/plan.pdf --out-dir "$OUT/pdfium"
+          python scripts/pdf2dwg.py --setup --with-pymupdf
+          python scripts/pdf2dwg.py demo/plan.pdf --out-dir "$OUT/pymupdf" --pdf-backend pymupdf
           cd bench
           for b in pymupdf pdfium; do
             "$PY" score.py "$OUT/$b/plan.dxf" --reference ../demo/reference.dxf --evidence "$OUT/score-$b.json"

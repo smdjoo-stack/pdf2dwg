@@ -12,7 +12,11 @@
 
 (vl-load-com)
 
-;; Extra converter options, for example "--template korean-autocad" or "--pdf-backend pdfium".
+;; Korean AutoCAD font template (romans.shx + whgtxt.shx): OFF by default.
+;; Turn it on with (setq pdf2dwg:korean-template T) before PDF2DWG; off again with (setq pdf2dwg:korean-template nil).
+;; Set only when not already set, so a value from acaddoc.lsp or the command line survives reloading this file.
+(if (not (boundp 'pdf2dwg:korean-template)) (setq pdf2dwg:korean-template nil))
+;; Extra converter options, for example "--paper-scale 100" or "--pdf-backend pymupdf" (optional back end).
 (setq pdf2dwg:extra-args "")
 ;; Longest wait in half-second steps (1200 = 10 minutes).
 (setq pdf2dwg:max-steps 1200)
@@ -51,7 +55,9 @@
      (vl-mkdir out)
      ;; cmd /c "<command line>": cmd strips the outer pair of quotes, the inner quotes protect spaces.
      (setq cmdline (strcat "/c \"" (pdf2dwg:q bat) " " (pdf2dwg:q src) " --out-dir " (pdf2dwg:q out)
-                           " --done-file " (pdf2dwg:q done) " " pdf2dwg:extra-args
+                           " --done-file " (pdf2dwg:q done)
+                           (if pdf2dwg:korean-template " --template korean-autocad" "")
+                           " " pdf2dwg:extra-args
                            " > " (pdf2dwg:q log) " 2>&1\""))
      (princ (strcat "\nPDF2DWG: converting into " out " ..."))
      (if (not (startapp "cmd.exe" cmdline))

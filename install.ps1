@@ -2,10 +2,12 @@
 # 1. finds Python 3.10-3.14 (py launcher first, then python/python3 on PATH)
 # 2. copies the converter, pdf2dwg.bat and the AutoCAD command to %LOCALAPPDATA%\pdf2dwg\app
 # 3. runs "pdf2dwg.py --setup": virtual environment under %LOCALAPPDATA%\pdf2dwg\venv, pinned packages,
-#    Tesseract Korean/English models with pinned SHA-256
+#    Tesseract Korean/English models with pinned SHA-256. The default install has no AGPL package.
+#    install.bat -WithPyMuPDF also installs the optional PyMuPDF back end (AGPL-3.0) via --setup --with-pymupdf.
 # 4. reports Tesseract and DWG writers (AutoCAD, ODA File Converter, LibreDWG) as OK or MISSING
 # Nothing is installed outside %LOCALAPPDATA%\pdf2dwg. Uninstall: delete that folder.
 # This file is ASCII only on purpose (Windows PowerShell 5.1 reads BOM-less files as ANSI).
+param([switch]$WithPyMuPDF)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Join-Path $env:LOCALAPPDATA 'pdf2dwg'
@@ -55,7 +57,12 @@ Write-Host "[OK] Converter copied to $app"
 $exe = $python[0]
 $rest = @()
 if ($python.Length -gt 1) { $rest = $python[1..($python.Length - 1)] }
-& $exe @rest -X utf8 (Join-Path $app 'pdf2dwg.py') --setup
+$setupArgs = @('--setup')
+if ($WithPyMuPDF) {
+    Write-Host 'Optional PyMuPDF back end requested (AGPL-3.0 licence, see THIRD_PARTY.md).'
+    $setupArgs += '--with-pymupdf'
+}
+& $exe @rest -X utf8 (Join-Path $app 'pdf2dwg.py') @setupArgs
 $setup = $LASTEXITCODE
 if ($setup -ne 0) {
     Write-Host "Setup failed (exit $setup). Read the messages above, fix the cause and run install.bat again."

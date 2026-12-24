@@ -6,8 +6,7 @@ import subprocess
 
 import ezdxf
 import numpy as np
-import pymupdf
-from PIL import Image
+import pypdfium2
 
 from score import segments
 
@@ -25,10 +24,10 @@ def make_controls(reference, pdf, output, with_potrace):
     hi=geometry.reshape(-1,2).max(axis=0)
     output.mkdir(parents=True)
     ezdxf.new('R2010',units=4).saveas(output/'empty.dxf')
-    with pymupdf.open(pdf) as doc:
-        pix=doc[0].get_pixmap(dpi=124,colorspace=pymupdf.csGRAY,alpha=False)
-        im=Image.frombytes('L',(pix.width,pix.height),pix.samples)
-        im.save(output/'control-image.png')
+    doc=pypdfium2.PdfDocument(Path(pdf).read_bytes())
+    im=doc[0].render(scale=124/72,grayscale=True).to_pil().convert('L')
+    doc.close()
+    im.save(output/'control-image.png')
     doc=ezdxf.new('R2010',units=4)
     definition=doc.add_image_def('control-image.png',im.size)
     doc.modelspace().add_image(definition,insert=tuple(lo),size_in_units=tuple(np.maximum(hi-lo,1)))

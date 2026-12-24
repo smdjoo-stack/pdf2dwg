@@ -2,11 +2,11 @@
 
 This repository contains only its own source files and a generated synthetic demo. It bundles **no** third-party code, binaries or model data. Everything below is installed or downloaded on the user's machine, either by `scripts/pdf2dwg.py --setup` (also run by `install.ps1`) or by the user.
 
-The licence of this project itself is not chosen yet (see `LICENSE_TODO`). Whoever distributes or deploys the tool should check the terms below, in particular PyMuPDF's AGPL-3.0 (see the note at the end).
+This project itself is licensed under the MIT License (see `LICENSE`). The default install contains no AGPL-licensed package. PyMuPDF (AGPL-3.0) is an optional back end that is installed only on explicit request (see the note at the end). Whoever distributes or deploys the tool should still check the terms below.
 
 ## How the licences were checked
 
-- Python packages: read from the package metadata (`License`, `License-Expression`, classifiers) and the bundled licence files in an environment created by `--setup` (Python 3.14.8, macOS arm64, 2026-12-24). For the current pins the metadata was read again from the environments that `--setup` created on CPython 3.10.22, 3.11.17 and 3.14.8 (macOS arm64, 2026-12-24), which covers all three pin sets.
+- Python packages: read from the package metadata (`License`, `License-Expression`, classifiers) and the bundled licence files in an environment created by `--setup` (Python 3.14.8, macOS arm64, 2026-12-24). The default environment (without `--with-pymupdf`) was checked again after PyMuPDF became optional: its complete package list and every package's licence metadata are recorded in `DEFAULT_ENV_LICENSES.txt`, outside the repository; no package declares AGPL. For the current pins the metadata was read again from the environments that `--setup` created on CPython 3.10.22, 3.11.17 and 3.14.8 (macOS arm64, 2026-12-24), which covers all three pin sets.
 - Homebrew tools and data (Tesseract, tessdata_fast, LibreDWG, Potrace, uv): read from the local Homebrew formula metadata (`brew info --json=v2`).
 - ODA File Converter and AutoCAD: no licence document was checked; see their entries.
 
@@ -16,8 +16,7 @@ Some packages have a separate pin for Python 3.10, because no single release has
 
 | Package | Version | Licence (as declared by the package) | Role |
 |---|---|---|---|
-| PyMuPDF (`pymupdf`) | 1.28.2 | Dual: GNU AGPL-3.0 or Artifex commercial licence | PDF reading and rendering (default `--pdf-backend pymupdf`); demo generator and benchmark controls |
-| pypdfium2 | 5.16.0 (PDFium 161.0.8216.0) | "BSD-3-Clause, Apache-2.0, dependency licenses". The wheel ships the licence texts of PDFium (BSD-style, "The PDFium Authors") and of its bundled libraries (FreeType, HarfBuzz, ICU, libjpeg-turbo, libpng, libtiff, OpenJPEG, LCMS, zlib, abseil and others) under `licenses/BUILD_LICENSES/` | Alternative PDF reading and rendering (`--pdf-backend pdfium`) |
+| pypdfium2 | 5.16.0 (PDFium 161.0.8216.0) | "BSD-3-Clause, Apache-2.0, dependency licenses". The wheel ships the licence texts of PDFium (BSD-style, "The PDFium Authors") and of its bundled libraries (FreeType, HarfBuzz, ICU, libjpeg-turbo, libpng, libtiff, OpenJPEG, LCMS, zlib, abseil and others) under `licenses/BUILD_LICENSES/` | PDF reading and rendering (default `--pdf-backend pdfium`); demo generator and benchmark controls |
 | ezdxf | 1.4.5 | MIT | DXF writing, reading and audit |
 | opencv-python (OpenCV) | 5.1.0.95 | Wrapper: MIT. OpenCV library in `cv2/`: Apache-2.0. The macOS wheel also bundles FFmpeg and other libraries under LGPL-2.1 / LGPL-3.0 and other terms, listed in its `LICENSE-3RD-PARTY.txt`. | Image processing, line detection |
 | scikit-image | 0.26.0 (0.25.2 on 3.10) | BSD-3-Clause | Skeletonization |
@@ -32,6 +31,12 @@ Some packages have a separate pin for Python 3.10, because no single release has
 | pyparsing | 3.3.4 | MIT | Dependency of ezdxf |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | Dependency of scikit-image |
 | typing-extensions | 4.16.0 | PSF-2.0 | Dependency of ezdxf |
+
+## Optional, installed only by `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`)
+
+| Package | Version | Licence (as declared by the package) | Role |
+|---|---|---|---|
+| PyMuPDF (`pymupdf`) | 1.28.2 | Dual: GNU AGPL-3.0 or Artifex commercial licence | Optional PDF reading and rendering (`--pdf-backend pymupdf`). Not needed by anything else in this repository. |
 
 Removed from the earlier package because nothing here imports them: onnxruntime, pymupdf-layout, pymupdf4llm, tabulate, psutil, pyyaml, protobuf, flatbuffers. They were requirements of PyMuPDF 2.x only. PyMuPDF 1.28.2 has no dependencies.
 
@@ -60,6 +65,6 @@ Without any DWG writer (AutoCAD, ODA File Converter or LibreDWG) the converter w
 
 PyMuPDF is offered under the GNU AGPL-3.0 or a commercial licence from Artifex. Using it under the AGPL has obligations that may affect the licence choice for this project and any network service built on it.
 
-The converter imports PyMuPDF only with `--pdf-backend pymupdf`, which is the default. With `--pdf-backend pdfium` it uses pypdfium2 instead and does not import PyMuPDF. `--setup` still installs PyMuPDF, and `demo/generate.py` and `bench/make_controls.py` still import it. A measured comparison of the two back ends is kept next to the repository in `BACKEND_COMPARISON.md`.
+PyMuPDF is **not** part of the default install. `--setup` and `install.bat` do not install it, and the default back end is `--pdf-backend pdfium` (pypdfium2). PyMuPDF is installed only when you ask for it with `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), and the converter imports it only with `--pdf-backend pymupdf`. Without that install, `--pdf-backend pymupdf` stops with exit code 2 and the install hint. `demo/generate.py` and `bench/make_controls.py` use pypdfium2 and do not import PyMuPDF. If you install the optional back end, that environment is subject to PyMuPDF's AGPL-3.0 (or a commercial licence from Artifex). A measured comparison of the two back ends is kept next to the repository in `BACKEND_COMPARISON.md`.
 
 This note is not legal advice.
