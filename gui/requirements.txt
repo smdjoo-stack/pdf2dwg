@@ -1,0 +1,55 @@
+# Desktop app build: the converter runtime (same pins as scripts/pdf2dwg.py --setup), RapidOCR and the window.
+# rapidocr itself is installed separately with --no-deps, and proxy-tools==0.1.0 (pure Python, MIT, published only as
+# a source archive) before this file; see .github/workflows/app.yml.
+# CPython 3.12-3.14 on Windows x64 or macOS arm64.
+ezdxf==1.4.5
+lazy-loader==0.6
+opencv-python==5.1.0.95
+packaging==26.4
+pillow==12.3.0
+pyparsing==3.3.4
+pypdfium2==5.16.0
+typing-extensions==4.16.0
+fonttools==4.65.0; python_version < "3.11"
+fonttools==4.69.1; python_version >= "3.11"
+imageio==2.38.0; python_version < "3.11"
+imageio==2.39.0; python_version >= "3.11"
+networkx==3.4.2; python_version < "3.11"
+networkx==3.6.1; python_version == "3.11"
+networkx==3.7; python_version >= "3.12"
+numpy==2.2.6; python_version < "3.11"
+numpy==2.4.6; python_version >= "3.11"
+scikit-image==0.25.2; python_version < "3.11"
+scikit-image==0.26.0; python_version >= "3.11"
+scipy==1.15.3; python_version < "3.11"
+scipy==1.17.1; python_version >= "3.11"
+tifffile==2025.5.10; python_version < "3.11"
+tifffile==2026.3.3; python_version == "3.11"
+tifffile==2026.12.12; python_version >= "3.12"
+onnxruntime==1.32.0
+flatbuffers==26.12.11
+protobuf==7.37.1
+pyclipper==1.4.0
+shapely==2.2.0
+six==1.17.0
+pyyaml==6.0.5
+omegaconf==2.4.0
+tqdm==4.70.2
+colorlog==6.12.0
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
+pywebview==6.2.1
+bottle==0.13.5
+pythonnet==3.2.1; sys_platform == "win32"
+clr-loader==0.3.1; sys_platform == "win32"
+pyobjc-core==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-WebKit==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-security==13.1; sys_platform == "darwin"
+pyobjc-framework-UniformTypeIdentifiers==13.1; sys_platform == "darwin"
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11

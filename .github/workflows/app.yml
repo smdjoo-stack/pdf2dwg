@@ -1,0 +1,79 @@
+name: desktop-app
+
+# Builds the zero-setup desktop app (Windows portable folder, macOS .app) with PyInstaller, then tests it the way
+# a new user meets it: unzip into a fresh folder, no Python on PATH, an empty user profile, and convert the demo
+# PDF twice: once through the app's own engine entry (PDF2DWG --engine) and once through the window itself
+# (PDF2DWG_GUI_SELFTEST drives the same JavaScript functions as the buttons). Nothing is published: the zips are
+# kept only as workflow artifacts. ODA File Converter is not installed, so the app is expected to write DXF and
+# report that DWG needs a DWG converter.
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['gui/**', 'scripts/pdf2dwg.py', '.github/workflows/app.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            zip: PDF2DWG-windows-x64.zip
+          - os: macos-latest
+            zip: PDF2DWG-macos-arm64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build environment (pinned; rapidocr without its opencv-python-headless requirement)
+        shell: bash
+        run: |
+          set -e
+          python -m pip install --disable-pip-version-check proxy-tools==0.1.0
+          python -m pip install --disable-pip-version-check --only-binary=:all: -r gui/requirements.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: --no-deps rapidocr==3.10.1
+          python -m pip list --format=freeze > pip-freeze.txt
+          ! grep -i '^opencv-python-headless' pip-freeze.txt
+      - name: Build the app
+        shell: bash
+        run: python gui/build_app.py
+      - name: Fresh-user test - unzip into a new folder, no Python on PATH, empty profile
+        shell: bash
+        run: |
+          set -e
+          T="$RUNNER_TEMP/fresh"; mkdir -p "$T/profile" "$T/app" "$T/out 결과"
+          cp demo/plan.pdf "$T/도면 예시.pdf"
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -NoProfile -Command "Expand-Archive -Path dist/${{ matrix.zip }} -DestinationPath '$T/app'"
+            EXE="$T/app/PDF2DWG/PDF2DWG.exe"
+            export USERPROFILE="$T/profile" APPDATA="$T/profile/AppData/Roaming" LOCALAPPDATA="$T/profile/AppData/Local"
+            export PATH="/c/Windows/system32:/c/Windows:/usr/bin"
+          else
+            ditto -x -k dist/${{ matrix.zip }} "$T/app"
+            EXE="$T/app/PDF2DWG.app/Contents/MacOS/PDF2DWG"
+            export HOME="$T/profile" PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+          fi
+          echo "python on PATH: $(command -v python || command -v python3 || echo none)"
+          "$EXE" --engine "$T/도면 예시.pdf" --out-dir "$T/out 결과" --stem engine > "$T/engine.log" 2>&1 || rc=$?; echo "engine exit=${rc:-0}" | tee -a "$T/engine.log"
+          test -s "$T/out 결과/engine.dxf"
+          PDF2DWG_GUI_SELFTEST="$T/도면 예시.pdf|$T/out 결과|0" "$EXE" > "$T/gui.log" 2>&1 &
+          pid=$!; for i in $(seq 1 240); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          cat "$T/gui.log"
+          grep -q 'SELFTEST_RESULT {"ok":true' "$T/gui.log"
+          test -s "$T/out 결과/도면 예시.dxf"
+          cp "$T"/*.log dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.zip }}
+          path: |
+            dist/${{ matrix.zip }}
+            dist/*.log
+            pip-freeze.txt

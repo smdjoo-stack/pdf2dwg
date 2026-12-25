@@ -12,3 +12,7 @@ __pycache__/
 /bench-run/
 *.dwg
 *.traineddata
+
+# desktop app build output (gui/build_app.py)
+/build/
+/dist/

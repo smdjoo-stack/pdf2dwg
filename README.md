@@ -6,6 +6,37 @@
 
 ## 한국어
 
+### 처음 쓰는 분께 — 프로그램으로 바로 쓰기 (설치 없음, 명령어 없음)
+
+<img src="docs/screenshots/light-ko-start.png" width="420" alt="PDF → DWG 변환 첫 화면">
+
+1. GitHub의 **Releases** 페이지에서 내 컴퓨터에 맞는 파일을 받습니다.
+   - Windows 10·11 (64비트): `PDF2DWG-windows-x64.zip`
+   - Mac (Apple 칩, M1 이후): `PDF2DWG-macos-arm64.zip`
+2. 받은 zip을 풉니다(더블클릭). Python 같은 다른 프로그램은 필요 없습니다.
+   - Windows: 풀린 `PDF2DWG` 폴더를 원하는 곳(예: 문서)에 두고 `PDF2DWG.exe`를 실행합니다. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다(서명하지 않은 프로그램이라 뜨는 창입니다).
+   - Mac: `PDF2DWG.app`을 '응용 프로그램' 폴더로 옮깁니다. 처음 한 번은 **오른쪽 클릭 → 열기**로 엽니다(서명하지 않은 앱이라 그렇게 해야 열립니다).
+3. 창에 PDF나 도면 그림(PNG·JPG·TIFF)을 **끌어 놓거나**, 상자를 눌러 파일을 고릅니다.
+4. 큰 **DWG로 변환** 버튼을 누릅니다. 진행 막대가 끝나면 **결과 폴더 열기**를 누릅니다. 결과는 원본과 같은 폴더에 `원본이름.dwg`·`.dxf`로 저장되고, 같은 이름이 있으면 `(2)`를 붙여 덮어쓰지 않습니다.
+
+<img src="docs/screenshots/light-ko-done.png" width="420" alt="변환을 마친 화면">
+
+**자주 묻는 것**
+
+- **"축척을 확인하지 못했습니다"가 떠요.** 스캔 도면은 도면에 적힌 치수 두 개를 읽어 축척을 잽니다. 못 읽으면 결과를 만들지 않고 멈춥니다(틀린 크기의 도면을 만들지 않으려고). **축척 고르기**를 눌러 도면의 축척(예: 1:100)을 고르고 다시 변환하세요. 모르면 "모름 — 1:100으로 가정"을 고르고, CAD에서 길이를 아는 두 점으로 크기를 맞추세요.
+- **DXF만 생기고 DWG가 없어요.** DWG를 쓰려면 DWG 변환기가 필요합니다. 무료 [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter)를 설치하고 다시 변환하면 DWG도 생깁니다(AutoCAD가 깔려 있으면 그것을 씁니다). DXF는 AutoCAD에서 그대로 열립니다. ODA 프로그램은 이용 조건상 이 프로그램에 넣어 배포하지 않습니다.
+- **Windows에서 창이 안 떠요.** 화면 표시에 Microsoft Edge WebView2를 씁니다. Windows 11과 대부분의 Windows 10에는 이미 들어 있습니다. 없으면 [WebView2 런타임](https://developer.microsoft.com/microsoft-edge/webview2/)을 설치하세요.
+- **결과가 완벽한가요?** 아닙니다. 스캔 도면은 '따라 그린 초안'입니다. 방 이름·치수는 확인하고 고쳐야 합니다. 벡터 PDF(CAD에서 내보낸 PDF)는 선·원·호와 레이어가 거의 그대로 옮겨집니다.
+- **파일이 밖으로 나가나요?** 아니요. 모든 변환은 내 컴퓨터 안에서만 합니다.
+- **고급 설정**(접혀 있음): 축척, 레이어 나누기(PDF 레이어·색깔별 / 한 레이어), 저장 위치, 만들 파일(DWG+DXF / DXF만). 보통은 그대로 두면 됩니다. 화면 오른쪽 위에서 한국어/English를 바꿀 수 있습니다.
+
+### 1.1 판에서 좋아진 점 (같은 시험 도면 18개로 측정, 나빠진 항목 없음)
+
+- **벡터 PDF:** PDF의 레이어(또는 색)대로 레이어를 나누고, 원·호를 진짜 CIRCLE·ARC로, 이어진 선을 하나의 폴리라인으로 만듭니다. 선 굵기와 색도 옮깁니다.
+- **스캔 한글:** 한국어 글자 인식기를 PaddleOCR(PP-OCRv5 한국어, RapidOCR)로 바꾸고 Tesseract로 빈 곳을 채웁니다(프로그램판은 Tesseract가 깔린 컴퓨터에서만 함께 씁니다. 없으면 PaddleOCR만 쓰는데, 한글은 더 잘 읽지만 작은 치수 숫자 하나를 놓치는 경우가 있습니다 — BENCH.md). 실제 스캔 평면도에서 한글 방 이름 정답률이 4.8% → 28.6%, 맞게 읽은 치수 16 → 18개로 늘었습니다. 측정 방법과 전체 숫자는 BENCH.md에 있습니다.
+
+아래부터는 명령줄 도구, AutoCAD 명령, 측정 기록 등 **더 알고 싶은 분을 위한 설명**입니다.
+
 PDF 도면(벡터 PDF 또는 스캔한 평면도)과 평면도 이미지(PNG·JPG·TIFF)를 내 컴퓨터 안에서 **편집 가능한 DXF와 DWG**로 바꾸는 도구입니다. 클라우드로 아무것도 보내지 않습니다. Windows용 설치 스크립트, 단독 명령줄 도구, AutoCAD 명령(`PDF2DWG`), Claude Code 플러그인(스킬 `pdf-to-dwg`)으로 쓸 수 있습니다.
 
 **결과물은 '따라 그린 초안'입니다.** 스캔 도면에서는 선과 글자를 상당 부분 되살리지만, 방 이름·치수·축척은 사람이 확인하고 고쳐야 합니다. 아래 "실측 한계"를 먼저 읽어 주세요.
@@ -325,6 +356,37 @@ MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없�
 ---
 
 ## English
+
+### New here? Use the app (no install, no command line)
+
+<img src="docs/screenshots/light-en-start.png" width="420" alt="PDF to DWG start screen">
+
+1. Download the file for your computer from the GitHub **Releases** page:
+   - Windows 10/11 (64-bit): `PDF2DWG-windows-x64.zip`
+   - Mac with Apple silicon (M1 or later): `PDF2DWG-macos-arm64.zip`
+2. Unzip it. Nothing else (no Python) is needed.
+   - Windows: put the `PDF2DWG` folder anywhere (e.g. Documents) and run `PDF2DWG.exe`. If "Windows protected your PC" appears, click **More info → Run anyway** (the program is not code-signed).
+   - Mac: move `PDF2DWG.app` to Applications. The first time, **right-click → Open** (the app is not signed).
+3. **Drop** a PDF or a drawing image (PNG, JPG, TIFF) on the window, or click the box to choose a file.
+4. Click the big **Convert to DWG** button. When the bar finishes, click **Open result folder**. Results are saved next to the input as `name.dwg` and `.dxf`; an existing file is never overwritten (`(2)` is added).
+
+<img src="docs/screenshots/light-en-done.png" width="420" alt="Finished conversion">
+
+**Common questions**
+
+- **"The scale could not be measured".** For scans the scale is measured from two dimensions written on the drawing. If none can be read the app stops instead of making a drawing of the wrong size. Click **Choose scale**, pick the drawing's scale (e.g. 1:100) and convert again; if you don't know it, choose "Unknown — assume 1:100" and fix the size in CAD.
+- **Only a DXF, no DWG.** Writing DWG needs a DWG converter: install the free [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter) and convert again (AutoCAD is used if installed). AutoCAD opens the DXF directly. ODA's terms do not allow us to ship it inside this app.
+- **No window on Windows.** The window uses Microsoft Edge WebView2, included in Windows 11 and nearly all Windows 10 PCs. If missing, install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+- **Is the result perfect?** No. A scan becomes a traced draft: check room names and dimensions. A vector PDF (exported from CAD) keeps its lines, circles, arcs and layers almost unchanged.
+- **Do my files leave the computer?** No. Everything runs locally.
+- **Advanced settings** (folded): scale, layers (by PDF layer/colour or one layer), output folder, files to make (DWG+DXF or DXF only). Usually leave them as they are. Switch 한국어/English at the top right.
+
+### What improved in 1.1 (measured on the same 18 test drawings; no metric got worse)
+
+- **Vector PDFs:** layers from the PDF's layers (or colours), real CIRCLE/ARC entities from circular curves, joined polylines, line weights and colours.
+- **Korean text in scans:** PaddleOCR (PP-OCRv5 Korean, via RapidOCR) with Tesseract filling gaps (the app uses Tesseract only where it is installed; without it, PaddleOCR alone reads Korean better but can miss a small dimension figure — see BENCH.md). On the real scanned floor plan, exactly-read Korean room names rose from 4.8% to 28.6% and correctly read dimensions from 16 to 18. Method and all numbers: BENCH.md.
+
+Everything below is for **advanced use**: the command-line tool, the AutoCAD command and the measurement records.
 
 A local tool that turns PDF drawings (vector PDFs or scanned floor plans) and plan images (PNG, JPG, TIFF) into **editable DXF and DWG** files on your own machine. Nothing is sent to a cloud service. It comes as a Windows install script, a standalone command-line script, an AutoCAD command (`PDF2DWG`) and a Claude Code plugin (skill `pdf-to-dwg`).
 

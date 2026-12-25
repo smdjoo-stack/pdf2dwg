@@ -32,13 +32,60 @@ Some packages have a separate pin for Python 3.10, because no single release has
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | Dependency of scikit-image |
 | typing-extensions | 4.16.0 | PSF-2.0 | Dependency of ezdxf |
 
+## RapidOCR (Korean OCR), installed by `--setup` on Python 3.11–3.14 for Windows x64/arm64 and Apple-silicon macOS
+
+Versions pinned in `scripts/pdf2dwg.py` (`RAPID_DEPS`, `RAPID_PACKAGE`); licences read from the installed package metadata (2026-12-25).
+`rapidocr` is installed with `--no-deps`, because it asks for `opencv-python-headless`, which would replace the `cv2` of `opencv-python`.
+
+| Package | Version | Licence (as declared) | Role |
+|---|---|---|---|
+| rapidocr | 3.10.1 | Apache-2.0 | Runs the PaddleOCR models |
+| onnxruntime | 1.32.0 | MIT | Model inference |
+| flatbuffers | 26.12.11 | Apache-2.0 | Dependency of onnxruntime |
+| protobuf | 7.37.1 | BSD-3-Clause | Dependency of onnxruntime |
+| pyclipper | 1.4.0 | MIT | Text-box geometry (rapidocr) |
+| shapely | 2.2.0 | BSD-3-Clause | Text-box geometry (rapidocr) |
+| omegaconf | 2.4.0 | BSD (classifier) | rapidocr configuration |
+| pyyaml | 6.0.5 | MIT | rapidocr configuration |
+| six | 1.17.0 | MIT | rapidocr |
+| tqdm | 4.70.2 | MPL-2.0 AND MIT | rapidocr (model download progress; unused here) |
+| colorlog | 6.12.0 | MIT | rapidocr logging |
+| requests | 2.34.2 | Apache-2.0 | rapidocr (model download; unused, models are fetched by `--setup`) |
+| certifi | 2026.11.20 | MPL-2.0 | Dependency of requests |
+| charset-normalizer | 3.5.3 | MIT | Dependency of requests |
+| idna | 3.22 | BSD-3-Clause | Dependency of requests |
+| urllib3 | 2.8.1 | MIT | Dependency of requests |
+
+Model files, downloaded by `--setup` from `modelscope.cn/models/RapidAI/RapidOCR` (tag v3.10.0) and checked against the SHA-256 pins that rapidocr 3.10.1 itself carries (`RAPID_MODELS` in the script):
+`PP-OCRv6_det_small.onnx` (text detection), `ch_ppocr_mobile_v2.0_cls_mobile.onnx` (text direction), `korean_PP-OCRv5_rec_mobile.onnx` (Korean recognition).
+They are ONNX conversions of PaddleOCR models. Licence: Apache-2.0 as declared for the RapidAI/RapidOCR model repository and for PaddleOCR. This was confirmed only through mirrors and model cards; the original LICENSE files on ModelScope were not read, so check them before shipping a release.
+
+## Desktop app (`gui/`, built by `gui/build_app.py`)
+
+The source repository still contains no third-party code. The **app zips** built by `gui/build_app.py`, which are not in this repository, do contain third-party code: CPython (PSF), every runtime package above, the three RapidOCR model files, and the window packages below. Each package's licence files are in the bundle next to its code, in the `*.dist-info` folders that PyInstaller copies.
+
+| Package | Version | Licence (as declared) | Role |
+|---|---|---|---|
+| pywebview | 6.2.1 | BSD-3-Clause | Window (system web view: Edge WebView2 on Windows, WebKit on macOS) |
+| proxy-tools | 0.1.0 | MIT | Dependency of pywebview |
+| bottle | 0.13.5 | MIT | Dependency of pywebview (its local web server is not started: the page is loaded from a file URL) |
+| pythonnet / clr-loader (Windows) | 3.2.1 / 0.3.1 | MIT | WebView2 access |
+| pyobjc-core and pyobjc-framework-Cocoa, -Quartz, -WebKit, -security, -UniformTypeIdentifiers (macOS) | 13.1 | MIT | WebKit access |
+| PyInstaller (build tool, its bootloader is in the app) | 6.22.3 | GPL-2.0-or-later with the bootloader exception that allows distributing the built app under any licence | Packaging |
+
+Not in the app:
+- **ODA File Converter** (proprietary; its terms do not allow bundling). The app uses it when the user has installed it.
+- **AutoCAD.**
+- **Tesseract.** The app uses Tesseract when the user has installed it; otherwise RapidOCR alone reads the text.
+- **LGPL parts of the OpenCV macOS wheel** (FFmpeg and others; see the opencv-python row above). These *are* inside the macOS app, because the app ships the wheel's own `cv2` folder. Their licence texts are in that folder. Before publishing a macOS release, the maintainer has to decide how to meet the LGPL source-offer terms.
+
 ## Optional, installed only by `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`)
 
 | Package | Version | Licence (as declared by the package) | Role |
 |---|---|---|---|
 | PyMuPDF (`pymupdf`) | 1.28.2 | Dual: GNU AGPL-3.0 or Artifex commercial licence | Optional PDF reading and rendering (`--pdf-backend pymupdf`). Not needed by anything else in this repository. |
 
-Removed from the earlier package because nothing here imports them: onnxruntime, pymupdf-layout, pymupdf4llm, tabulate, psutil, pyyaml, protobuf, flatbuffers. They were requirements of PyMuPDF 2.x only. PyMuPDF 1.28.2 has no dependencies.
+Removed from the earlier package because nothing here imports them: pymupdf-layout, pymupdf4llm, tabulate, psutil (onnxruntime, pyyaml, protobuf and flatbuffers are back, as RapidOCR requirements; see the RapidOCR section above). They were requirements of PyMuPDF 2.x only. PyMuPDF 1.28.2 has no dependencies.
 
 ## Downloaded by `--setup` (OCR model data)
 

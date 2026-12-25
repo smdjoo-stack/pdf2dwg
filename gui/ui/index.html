@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>PDF → DWG</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1c2330; --muted: #5d6675; --line: #dfe3ea;
+    --accent: #1f6feb; --accent-ink: #ffffff; --accent-soft: #e8f0fe;
+    --ok: #1a7f37; --ok-soft: #e6f4ea; --warn: #9a6700; --warn-soft: #fff8e1; --bad: #c62828; --bad-soft: #fdecea;
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15181e; --card: #1e232b; --ink: #e8ebf0; --muted: #a0a8b5; --line: #323946;
+            --accent: #4c8dff; --accent-soft: #1d2a40; --ok: #4ac26b; --ok-soft: #17301f;
+            --warn: #e3b341; --warn-soft: #33290f; --bad: #ff6b6b; --bad-soft: #3a1c1c; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "Apple SD Gothic Neo",
+         "Malgun Gothic", "Segoe UI", "Noto Sans KR", sans-serif; -webkit-user-select: none; user-select: none; }
+  main { max-width: 640px; margin: 0 auto; padding: 22px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h1 small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
+  .lang { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .lang button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; font: inherit;
+                 font-size: 13px; cursor: pointer; }
+  .lang button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+  #drop { border: 2px dashed var(--line); border-radius: var(--radius); background: var(--card); padding: 34px 20px;
+          text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+  #drop:hover, #drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  #drop:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #drop svg { width: 46px; height: 46px; color: var(--accent); }
+  #drop .big { font-size: 17px; font-weight: 600; margin: 8px 0 2px; }
+  #drop .small { color: var(--muted); font-size: 13px; }
+  #drop.has-file { border-style: solid; border-color: var(--accent); }
+  #fileName { font-weight: 600; word-break: break-all; }
+  .btn { font: inherit; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+         padding: 8px 14px; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .btn:focus-visible, #convert:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #convert { width: 100%; font: inherit; font-size: 18px; font-weight: 700; padding: 15px; border: 0;
+             border-radius: 12px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+  #convert:disabled { opacity: .45; cursor: default; }
+  details { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 18px; }
+  summary { cursor: pointer; padding: 13px 0; color: var(--muted); font-size: 14px; }
+  .opts { display: grid; grid-template-columns: 120px 1fr; gap: 12px 14px; align-items: center; padding: 4px 0 16px; }
+  .opts label { color: var(--muted); font-size: 14px; }
+  select, input[type=number] { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+                               background: var(--card); color: var(--ink); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .hint { color: var(--muted); font-size: 12.5px; grid-column: 2; margin-top: -6px; }
+  #outDir { font-size: 13px; color: var(--muted); word-break: break-all; }
+  .bar { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  #stage { margin: 10px 0 0; color: var(--muted); display: flex; justify-content: space-between; }
+  .result h2 { font-size: 17px; margin: 0 0 6px; display: flex; gap: 8px; align-items: center; }
+  .result p { margin: 4px 0; }
+  .result.ok { border-color: var(--ok); background: var(--ok-soft); }
+  .result.bad { border-color: var(--bad); background: var(--bad-soft); }
+  .note { border-left: 4px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 6px;
+          margin-top: 10px; font-size: 14px; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  a { color: var(--accent); cursor: pointer; }
+  [hidden] { display: none !important; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><span data-t="title"></span><small data-t="subtitle"></small></h1>
+    <div class="lang" role="group" aria-label="Language">
+      <button id="lang-ko" aria-pressed="true">한국어</button>
+      <button id="lang-en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <div id="drop" tabindex="0" role="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+         stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
+      <path d="M14 3v5h5"/><path d="M12 18v-6"/><path d="M9.5 14.5 12 12l2.5 2.5"/></svg>
+    <div id="dropEmpty">
+      <div class="big" data-t="dropBig"></div>
+      <div class="small" data-t="dropSmall"></div>
+    </div>
+    <div id="dropFile" hidden>
+      <div class="big" id="fileName"></div>
+      <div class="small" data-t="dropChange"></div>
+    </div>
+  </div>
+
+  <details id="advanced">
+    <summary data-t="advanced"></summary>
+    <div class="opts">
+      <label for="scale" data-t="scale"></label>
+      <div class="row">
+        <select id="scale">
+          <option value="auto" data-t="scaleAuto"></option>
+          <option value="50">1:50</option>
+          <option value="100">1:100</option>
+          <option value="200">1:200</option>
+          <option value="300">1:300</option>
+          <option value="500">1:500</option>
+          <option value="custom" data-t="scaleCustom"></option>
+          <option value="assume100" data-t="scaleUnknown"></option>
+        </select>
+        <span id="customWrap" hidden>1 : <input id="customScale" type="number" min="1" step="1" value="100" style="width:90px"></span>
+      </div>
+      <div class="hint" data-t="scaleHint"></div>
+
+      <label for="layers" data-t="layers"></label>
+      <select id="layers">
+        <option value="auto" data-t="layersAuto"></option>
+        <option value="single" data-t="layersSingle"></option>
+      </select>
+
+      <label data-t="saveTo"></label>
+      <div>
+        <div class="row"><button class="btn" id="pickOut" data-t="chooseFolder"></button>
+          <button class="btn" id="resetOut" data-t="sameFolder" hidden></button></div>
+        <div id="outDir" data-t="sameFolderNote"></div>
+      </div>
+
+      <label for="dwg" data-t="format"></label>
+      <select id="dwg">
+        <option value="1" data-t="formatBoth"></option>
+        <option value="0" data-t="formatDxf"></option>
+      </select>
+    </div>
+  </details>
+
+  <button id="convert" disabled data-t="convert"></button>
+
+  <section class="card" id="progress" hidden aria-live="polite">
+    <div class="bar"><div id="barFill"></div></div>
+    <div id="stage"><span id="stageText"></span><span id="pct">0%</span></div>
+    <div class="actions"><button class="btn" id="cancel" data-t="cancel"></button></div>
+  </section>
+
+  <section class="card result" id="result" hidden aria-live="polite">
+    <h2 id="resTitle"></h2>
+    <p id="resBody"></p>
+    <div id="resNotes"></div>
+    <div class="actions" id="resActions"></div>
+  </section>
+
+  <footer data-t="footer"></footer>
+</main>
+
+<script>
+const T = {
+  ko: {
+    title: 'PDF → DWG 변환', subtitle: '도면 PDF나 스캔 그림을 CAD에서 고칠 수 있는 DWG로 바꿉니다',
+    dropBig: 'PDF 또는 도면 그림을 여기에 끌어 놓으세요', dropSmall: '또는 눌러서 파일 고르기 · PDF, PNG, JPG, TIFF',
+    dropChange: '다른 파일로 바꾸려면 다시 누르거나 끌어 놓으세요',
+    advanced: '고급 설정 (보통은 그대로 두세요)', scale: '축척', scaleAuto: '자동 — 도면의 치수로 재기 (권장)',
+    scaleCustom: '직접 입력', scaleUnknown: '모름 — 1:100으로 가정', scaleHint: '스캔은 자동으로 치수를 읽어 잽니다. 벡터 PDF는 축척을 고르면 실제 크기(mm)로, 자동이면 종이 크기 그대로 옮깁니다.',
+    layers: '레이어', layersAuto: 'PDF 레이어·색깔별로 나누기 (권장)', layersSingle: '한 레이어에 모두',
+    saveTo: '저장 위치', chooseFolder: '폴더 고르기…', sameFolder: '원본과 같은 폴더로', sameFolderNote: '원본 파일과 같은 폴더',
+    format: '만들 파일', formatBoth: 'DWG + DXF', formatDxf: 'DXF만',
+    convert: 'DWG로 변환', cancel: '취소', footer: 'pdf2dwg · MIT 라이선스 · 파일은 이 컴퓨터 밖으로 나가지 않습니다',
+    noFile: '먼저 파일을 넣어 주세요', unsupported: 'PDF 또는 그림 파일(PNG, JPG, TIFF, BMP)만 넣을 수 있습니다',
+    okTitle: '변환했습니다', okBody: (r) => `${r.pages}쪽, 도형 ${r.entities.toLocaleString()}개를 만들었습니다.`,
+    openFolder: '결과 폴더 열기', another: '다른 파일 변환', retry: '다시 변환', chooseScale: '축척 고르기',
+    dwgMissing: 'DWG 변환 프로그램이 없어 DXF로만 저장했습니다. DXF는 AutoCAD에서 그대로 열립니다. DWG도 만들려면 무료 <a data-url="oda">ODA File Converter</a>를 설치한 뒤 다시 변환하세요.',
+    scaleAssumed: '축척을 재지 못해 1:100으로 가정했습니다. CAD에서 길이를 아는 두 점으로 크기를 맞춘 뒤 사용하세요.',
+    starting: '준비 중',
+  },
+  en: {
+    title: 'PDF → DWG', subtitle: 'Turns drawing PDFs and scans into DWG files you can edit in CAD',
+    dropBig: 'Drop a PDF or a drawing image here', dropSmall: 'or click to choose a file · PDF, PNG, JPG, TIFF',
+    dropChange: 'Click or drop again to use another file',
+    advanced: 'Advanced settings (usually leave as they are)', scale: 'Scale', scaleAuto: 'Automatic — measured from the dimensions (recommended)',
+    scaleCustom: 'Enter a scale', scaleUnknown: 'Unknown — assume 1:100', scaleHint: 'Scans: measured from the dimensions automatically. Vector PDFs: a chosen scale gives real size (mm); automatic keeps paper size.',
+    layers: 'Layers', layersAuto: 'By PDF layer or colour (recommended)', layersSingle: 'All on one layer',
+    saveTo: 'Save to', chooseFolder: 'Choose folder…', sameFolder: 'Same folder as the file', sameFolderNote: 'Same folder as the input file',
+    format: 'Files to make', formatBoth: 'DWG + DXF', formatDxf: 'DXF only',
+    convert: 'Convert to DWG', cancel: 'Cancel', footer: 'pdf2dwg · MIT licence · your files never leave this computer',
+    noFile: 'Add a file first', unsupported: 'Only PDF or image files (PNG, JPG, TIFF, BMP) can be used',
+    okTitle: 'Converted', okBody: (r) => `${r.pages} page(s), ${r.entities.toLocaleString()} drawing objects.`,
+    openFolder: 'Open result folder', another: 'Convert another file', retry: 'Convert again', chooseScale: 'Choose scale',
+    dwgMissing: 'No DWG converter was found, so only the DXF was saved. AutoCAD opens DXF directly. To get DWG too, install the free <a data-url="oda">ODA File Converter</a> and convert again.',
+    scaleAssumed: 'The scale could not be measured, so 1:100 was assumed. Fix the size in CAD with two points of known distance.',
+    starting: 'Starting',
+  },
+};
+const EXT = /\.(pdf|png|jpe?g|tiff?|bmp)$/i;
+let lang = 'ko', file = null, outDir = null, busy = false, last = null;
+const $ = (id) => document.getElementById(id);
+const api = () => window.pywebview.api;
+
+function t(key) { return T[lang][key]; }
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-t]').forEach((el) => {
+    const v = t(el.dataset.t);
+    if (typeof v === 'string') el.textContent = v;
+  });
+  $('lang-ko').setAttribute('aria-pressed', lang === 'ko');
+  $('lang-en').setAttribute('aria-pressed', lang === 'en');
+  if (outDir) $('outDir').textContent = outDir;
+  if (last) showResult(last);
+}
+function setLang(l) { lang = l; applyLang(); api().set_lang(l); }
+
+function setFile(path) {
+  if (busy) return;
+  if (!EXT.test(path)) { showResult({ ok: false, title: t('unsupported'), detail: '' }); return; }
+  file = path;
+  $('fileName').textContent = path.split(/[\\/]/).pop();
+  $('drop').classList.add('has-file');
+  $('dropEmpty').hidden = true; $('dropFile').hidden = false;
+  $('convert').disabled = false;
+  $('result').hidden = true; last = null;
+}
+
+function options() {
+  let scale = $('scale').value;
+  if (scale === 'custom') scale = String(Math.max(1, Number($('customScale').value) || 100));
+  return { scale, layers: $('layers').value, out_dir: outDir, dwg: $('dwg').value === '1' };
+}
+
+function convert() {
+  if (!file || busy) return;
+  busy = true; last = null;
+  $('convert').disabled = true; $('result').hidden = true; $('progress').hidden = false;
+  onProgress(1, t('starting'));
+  api().convert(file, options());
+}
+
+function onProgress(pct, label) {
+  $('barFill').style.width = pct + '%';
+  $('pct').textContent = pct + '%';
+  $('stageText').textContent = label;
+}
+
+function button(label, fn, primary) {
+  const b = document.createElement('button');
+  b.className = 'btn' + (primary ? ' primary' : '');
+  b.textContent = label; b.onclick = fn; return b;
+}
+
+function onDone(r) {
+  busy = false; last = r;
+  $('progress').hidden = true; $('convert').disabled = !file;
+  showResult(r);
+}
+
+function showResult(r) {
+  const box = $('result'), notes = $('resNotes'), actions = $('resActions');
+  box.hidden = false; notes.innerHTML = ''; actions.innerHTML = '';
+  box.className = 'card result ' + (r.ok ? 'ok' : 'bad');
+  if (r.ok) {
+    $('resTitle').textContent = '✓ ' + t('okTitle');
+    $('resBody').textContent = t('okBody')(r);
+    for (const n of r.notes || []) {
+      const d = document.createElement('div'); d.className = 'note';
+      d.innerHTML = n === 'dwg_missing' ? t('dwgMissing') : t('scaleAssumed');
+      notes.appendChild(d);
+    }
+    actions.appendChild(button(t('openFolder'), () => api().reveal(r.dwg || r.dxf), true));
+    actions.appendChild(button(t('another'), () => { api().pick_file(); }));
+  } else {
+    $('resTitle').textContent = r.title || '';
+    $('resBody').textContent = r.detail || '';
+    if (r.scale_problem) {
+      actions.appendChild(button(t('chooseScale'), () => {
+        $('advanced').open = true; $('scale').value = '100'; $('scale').focus(); scaleChanged();
+      }, true));
+    }
+    if (file && !r.cancelled && r.title !== t('unsupported')) actions.appendChild(button(t('retry'), convert));
+  }
+  notes.querySelectorAll('a[data-url]').forEach((a) => a.onclick = () => api().open_url(a.dataset.url));
+}
+
+function scaleChanged() { $('customWrap').hidden = $('scale').value !== 'custom'; }
+
+window.addEventListener('pywebviewready', () => {
+  $('drop').onclick = () => { if (!busy) api().pick_file(); };
+  $('drop').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('drop').click(); } };
+  $('convert').onclick = convert;
+  $('cancel').onclick = () => api().cancel();
+  $('lang-ko').onclick = () => setLang('ko');
+  $('lang-en').onclick = () => setLang('en');
+  $('scale').onchange = scaleChanged;
+  $('pickOut').onclick = async () => {
+    const d = await api().pick_folder();
+    if (d) { outDir = d; $('outDir').textContent = d; $('resetOut').hidden = false; }
+  };
+  $('resetOut').onclick = () => { outDir = null; $('resetOut').hidden = true; $('outDir').textContent = t('sameFolderNote'); };
+  api().get_lang().then((l) => { lang = l || 'ko'; applyLang(); });
+});
+['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => {
+  e.preventDefault(); $('drop').classList.add('over');
+}));
+['dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => {
+  e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) $('drop').classList.remove('over');
+}));
+applyLang();
+</script>
+</body>
+</html>
