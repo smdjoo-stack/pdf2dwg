@@ -543,6 +543,8 @@ class PageData:
     has_text: bool
     render: object             # render(dpi) -> 2-D uint8 array
     image_ppi: tuple = None    # (x, y) resolution of the embedded images, area-weighted; None without images
+    path_styles: list = None   # per path: {'ocg': PDF layer name or None, 'rgb': (r,g,b) or None, 'width_pt': float}
+    span_layers: list = None   # per span: PDF layer (optional content group) name or None
 
 
 def weighted_ppi(samples):
@@ -665,17 +667,49 @@ class PdfiumSource:
             return (fs.a, fs.b, fs.c, fs.d, fs.e, fs.f)
         textpage = page.get_textpage()
         paths, spans, image_area, samples = [], [], 0., []
-        def walk(count, get, parent, ctm, depth):
+        path_styles, span_layers = [], []
+        wchar = ctypes.POINTER(ctypes.c_ushort)
+        def utf16(fn, *args):
+            length, buffer = ctypes.c_ulong(), ctypes.create_string_buffer(512)
+            if not fn(*args, ctypes.cast(buffer, wchar), 512, ctypes.byref(length)):
+                return None
+            return buffer.raw[:length.value].decode('utf-16-le', 'replace').rstrip('\x00')
+        def ocg_name(obj, inherited):
+            # A PDF layer (optional content group) is a marked-content tag 'OC' whose property dict has /Name.
+            for k in range(raw.FPDFPageObj_CountMarks(obj)):
+                mark = raw.FPDFPageObj_GetMark(obj, k)
+                if utf16(raw.FPDFPageObjMark_GetName, mark) == 'OC':
+                    name = utf16(raw.FPDFPageObjMark_GetParamStringValue, mark, b'Name')
+                    if name and name.strip():
+                        return name.strip()
+            return inherited
+        def style(obj, m, layer):
+            r, g, b, a = (ctypes.c_uint() for _ in range(4))
+            fill, stroke = ctypes.c_int(), ctypes.c_int()
+            raw.FPDFPath_GetDrawMode(obj, ctypes.byref(fill), ctypes.byref(stroke))
+            if stroke.value:
+                ok = raw.FPDFPageObj_GetStrokeColor(obj, r, g, b, a)
+            else:
+                ok = raw.FPDFPageObj_GetFillColor(obj, r, g, b, a)
+            width = ctypes.c_float()
+            raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(width))
+            scale = math.sqrt(abs(m[0]*m[3]-m[1]*m[2]))
+            return {'ocg': layer, 'rgb': (r.value, g.value, b.value) if ok else None,
+                    'width_pt': float(width.value)*scale if stroke.value else 0.}
+        def walk(count, get, parent, ctm, depth, layer=None):
             nonlocal image_area
             for i in range(count(parent)):
                 obj = get(parent, i)
                 kind = raw.FPDFPageObj_GetType(obj)
                 m = combine(matrix(obj), ctm)
+                own = ocg_name(obj, layer)
                 if kind == raw.FPDF_PAGEOBJ_FORM and depth < 15:
-                    walk(raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject, obj, m, depth+1)
+                    walk(raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject, obj, m, depth+1, own)
                 elif kind == raw.FPDF_PAGEOBJ_PATH:
                     paths.append(path_items(obj, m))
+                    path_styles.append(style(obj, m, own))
                 elif kind == raw.FPDF_PAGEOBJ_TEXT:
+                    span_layers.append(own)
                     size = ctypes.c_float()
                     n = raw.FPDFTextObj_GetText(obj, textpage, None, 0)   # bytes of UTF-16LE incl. NUL
                     buffer = ctypes.create_string_buffer(max(n, 2))
@@ -732,7 +766,7 @@ class PdfiumSource:
             bitmap = page.render(scale=dpi/72, grayscale=True)
             return np.ascontiguousarray(bitmap.to_numpy())
         return PageData(height, width, paths, spans, image_area/max(width*height, 1), has_text, render,
-                        weighted_ppi(samples))
+                        weighted_ppi(samples), path_styles, span_layers)
 
 
 class ImageSource:
@@ -770,33 +804,172 @@ def pdf_mode(page):
     return 'raster',paths,raster_coverage
 
 
+LINEWEIGHTS = (0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211)
+BAD_LAYER_CHARS = re.compile(r'[<>/\\":;?*|=`,\x00-\x1f]')
+
+
+def layer_for(doc, style):
+    """DXF layer of one PDF path: its PDF layer (optional content group) name, else its colour, else PDF_VECTOR."""
+    if not style:
+        return 'PDF_VECTOR'
+    if style.get('ocg'):
+        name = BAD_LAYER_CHARS.sub('_', style['ocg'])[:255].strip() or 'PDF_LAYER'
+    elif style.get('rgb'):
+        name = 'PDF_%02X%02X%02X' % tuple(style['rgb'])
+    else:
+        return 'PDF_VECTOR'
+    if name not in doc.layers:
+        attribs = {'color': 7}
+        layer = doc.layers.add(name, **attribs)
+        if style.get('rgb') and not style.get('ocg'):
+            layer.rgb = tuple(style['rgb'])
+    return name
+
+
+def path_attribs(doc, style, factor):
+    attribs = {'layer': layer_for(doc, style)}
+    if style:
+        if style.get('rgb') is not None:
+            attribs['true_color'] = ezdxf.colors.rgb2int(tuple(style['rgb']))
+        width_mm = style.get('width_pt', 0.) * POINT_MM       # paper width; DXF lineweights are paper mm/100
+        if width_mm > 0:
+            attribs['lineweight'] = min(LINEWEIGHTS, key=lambda w: abs(w - width_mm*100))
+    return attribs
+
+
+def bezier_arc(a, b, c, d, tol):
+    """Circle arc (centre, radius, start deg, signed sweep deg) if the cubic a,b,c,d is one, else None."""
+    a, b, c, d = (np.asarray(v, float) for v in (a, b, c, d))
+    def at(t):
+        return (1-t)**3*a + 3*(1-t)**2*t*b + 3*(1-t)*t**2*c + t**3*d
+    m = at(.5)
+    ax, ay = a; bx, by = m; cx, cy = d
+    den = 2*(ax*(by-cy) + bx*(cy-ay) + cx*(ay-by))
+    if abs(den) < 1e-12:
+        return None
+    ux = ((ax*ax+ay*ay)*(by-cy) + (bx*bx+by*by)*(cy-ay) + (cx*cx+cy*cy)*(ay-by))/den
+    uy = ((ax*ax+ay*ay)*(cx-bx) + (bx*bx+by*by)*(ax-cx) + (cx*cx+cy*cy)*(bx-ax))/den
+    centre = np.array([ux, uy])
+    r = float(np.hypot(*(a-centre)))
+    if r <= 0 or r > 1e9:
+        return None
+    limit = max(tol, 2e-3*r)
+    if any(abs(float(np.hypot(*(at(t)-centre))) - r) > limit for t in (.125, .25, .375, .625, .75, .875)):
+        return None
+    # The end tangents must be perpendicular to the radius (rules out S-curves through three cocircular points).
+    for p, q in ((a, b), (d, c)):
+        tangent, radius = q-p, p-centre
+        if np.hypot(*tangent) > 1e-12 and abs(np.dot(tangent, radius))/(np.hypot(*tangent)*r) > .035:
+            return None
+    a0 = math.degrees(math.atan2(a[1]-centre[1], a[0]-centre[0]))
+    am = math.degrees(math.atan2(m[1]-centre[1], m[0]-centre[0]))
+    a1 = math.degrees(math.atan2(d[1]-centre[1], d[0]-centre[0]))
+    ccw = (a1-a0) % 360
+    if ccw < 1e-9:
+        ccw = 360.
+    sweep = ccw if (am-a0) % 360 <= ccw else ccw-360
+    if abs(sweep) > 181:
+        return None
+    return centre, r, a0, sweep
+
+
 def vector_page(msp,page,paths,scale,x_offset):
     factor=scale*POINT_MM
+    doc=msp.doc
+    styles=page.path_styles or [None]*len(paths)
+    tol=.05*factor                       # 0.05 pt on paper, in model mm
     def point(p):
         return x_offset+p[0]*factor,(page.height-p[1])*factor
     skipped=0
-    for shape in paths:
+    counts={'lines':0,'polylines':0,'arcs':0,'circles':0,'curves':0}
+    def emit_lines(points,attribs,closed):
+        if len(points)==2:
+            msp.add_line(points[0],points[1],dxfattribs=attribs)
+            counts['lines']+=1
+        else:
+            msp.add_lwpolyline(points[:-1] if closed else points,close=closed,format='xy',dxfattribs=attribs)
+            counts['polylines']+=1
+    def emit_arcs(group,attribs):
+        centre=np.mean([g[0] for g in group],axis=0)
+        r=float(np.mean([g[1] for g in group]))
+        sweep=sum(g[3] for g in group)
+        if abs(sweep)>=359.5:
+            msp.add_circle(tuple(centre),r,dxfattribs=attribs)
+            counts['circles']+=1
+            return
+        start=group[0][2]
+        a0,a1=(start,start+sweep) if sweep>0 else (start+sweep,start)
+        msp.add_arc(tuple(centre),r,a0%360,a1%360,dxfattribs=attribs)
+        counts['arcs']+=1
+    for shape,style in zip(paths,styles):
+        attribs=path_attribs(doc,style,factor) if style else {'layer':'PDF_VECTOR'}
+        # Model-space items; consecutive items that touch form one run.
+        runs,run,last=[],[],None
         for item in shape:
             kind=item[0]
             if kind=='l':
                 a,b=point(item[1]),point(item[2])
-                if a!=b:
-                    msp.add_line(a,b,dxfattribs={'layer':'PDF_VECTOR'})
-            elif kind=='re':
-                msp.add_lwpolyline([point(p) for p in item[1]],close=True,dxfattribs={'layer':'PDF_VECTOR'})
+                if math.dist(a,b)<=1e-9:
+                    continue
+                piece=('l',a,b)
             elif kind=='c':
-                a,b,c,d=np.array([point(p) for p in item[1:]])
-                t=np.linspace(0,1,25)[:,None]
-                curve=(1-t)**3*a+3*(1-t)**2*t*b+3*(1-t)*t**2*c+t**3*d
-                msp.add_lwpolyline(curve,format='xy',dxfattribs={'layer':'PDF_VECTOR'})
+                pts=[point(p) for p in item[1:]]
+                piece=('c',*pts)
+            elif kind=='re':
+                if run:
+                    runs.append(run); run=[]
+                emit_lines([point(p) for p in item[1]]+[point(item[1][0])],attribs,True)
+                last=None
+                continue
             else:
                 skipped+=1
-    for text,size,origin,rotation in page.spans:
+                continue
+            if run and (last is None or math.dist(last,piece[1])>1e-6):
+                runs.append(run); run=[]
+            run.append(piece)
+            last=piece[-1]
+        if run:
+            runs.append(run)
+        for run in runs:
+            closed_run=math.dist(run[0][1],run[-1][-1])<=1e-6 and len(run)>1
+            only_lines=all(p[0]=='l' for p in run)
+            i=0
+            while i<len(run):
+                piece=run[i]
+                if piece[0]=='l':
+                    points=[piece[1],piece[2]]
+                    i+=1
+                    while i<len(run) and run[i][0]=='l':
+                        points.append(run[i][2]); i+=1
+                    emit_lines(points,attribs,closed_run and only_lines and len(points)>3)
+                    continue
+                arc=bezier_arc(*piece[1:],tol)
+                if arc is None:
+                    a,b,c,d=np.array(piece[1:])
+                    t=np.linspace(0,1,25)[:,None]
+                    curve=(1-t)**3*a+3*(1-t)**2*t*b+3*(1-t)*t**2*c+t**3*d
+                    msp.add_lwpolyline(curve,format='xy',dxfattribs=attribs)
+                    counts['curves']+=1
+                    i+=1
+                    continue
+                group=[arc]
+                i+=1
+                while i<len(run) and run[i][0]=='c':
+                    nxt=bezier_arc(*run[i][1:],tol)
+                    if (nxt is None or np.hypot(*(nxt[0]-arc[0]))>max(tol,2e-3*arc[1]) or
+                            abs(nxt[1]-arc[1])>max(tol,2e-3*arc[1]) or (nxt[3]>0)!=(arc[3]>0)):
+                        break
+                    group.append(nxt); i+=1
+                emit_arcs(group,attribs)
+    layers=page.span_layers or [None]*len(page.spans)
+    for (text,size,origin,rotation),ocg in zip(page.spans,layers):
         value=text.strip()
         if value:
-            msp.add_text(value,dxfattribs={'layer':'TEXT','style':'PDF_OCR','height':size*factor*.72,
+            layer=layer_for(doc,{'ocg':ocg}) if ocg else 'TEXT'
+            msp.add_text(value,dxfattribs={'layer':layer,'style':'PDF_OCR','height':size*factor*.72,
                 'rotation':rotation}).set_placement(point(origin))
-    return page.width*factor, {'unsupported_path_items':skipped,'mm_per_pdf_point':factor}
+    return page.width*factor, {'unsupported_path_items':skipped,'mm_per_pdf_point':factor,'vector_entities':counts,
+                               'pdf_layers_used':sorted({s['ocg'] for s in styles if s and s.get('ocg')})}
 
 
 def deskew(gray):
