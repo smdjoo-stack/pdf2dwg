@@ -137,6 +137,14 @@ def program_dirs():
     return [os.environ.get(k) for k in ('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)') if os.environ.get(k)]
 
 
+# Test switch for the fresh-user test, to act as on a clean PC. PDF2DWG_TEST_HIDE_SYSTEM_TOOLS=1: no installed Tesseract,
+# ODA File Converter, AutoCAD or LibreDWG is looked for (only the desktop app's own Tesseract is used);
+# =tesseract: only installed Tesseract copies are ignored.
+_HIDE = os.environ.get('PDF2DWG_TEST_HIDE_SYSTEM_TOOLS', '')
+HIDE_SYSTEM_TESSERACT = _HIDE in ('1', 'tesseract')
+HIDE_SYSTEM_TOOLS = _HIDE == '1'
+
+
 def find_tesseract():
     """PDF2DWG_TESSERACT, then the copy inside the desktop app, then the pinned copy install.ps1 puts under the cache
     folder (Windows), then PATH."""
@@ -146,6 +154,8 @@ def find_tesseract():
     bundled = TESS_BUNDLE / ('tesseract.exe' if os.name == 'nt' else 'tesseract') if TESS_BUNDLE else None
     if bundled and bundled.is_file():
         return str(bundled)
+    if HIDE_SYSTEM_TESSERACT:
+        return None
     pinned = CACHE_ROOT / 'tesseract' / ('tesseract.exe' if os.name == 'nt' else 'tesseract')
     if pinned.is_file():
         return str(pinned)
@@ -158,6 +168,8 @@ def find_tesseract():
 
 
 def find_oda():
+    if HIDE_SYSTEM_TOOLS:
+        return None
     found = shutil.which('ODAFileConverter')
     if found:
         return found
@@ -177,6 +189,8 @@ def find_accoreconsole():
 
 
 def find_tools():
+    if HIDE_SYSTEM_TOOLS:
+        return {'tesseract': find_tesseract(), 'autocad': None, 'oda': None, 'dxf2dwg': None, 'dwg2dxf': None}
     return {'tesseract': find_tesseract(), 'autocad': find_accoreconsole(), 'oda': find_oda(),
             'dxf2dwg': shutil.which('dxf2dwg'), 'dwg2dxf': shutil.which('dwg2dxf')}
 

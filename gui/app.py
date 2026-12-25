@@ -191,6 +191,8 @@ def selftest(window, api, spec):
         time.sleep(1.0 + pause)
         result = window.evaluate_js('JSON.stringify(last)')
         print('SELFTEST_RESULT ' + str(result), flush=True)
+        shown = window.evaluate_js("JSON.stringify(document.getElementById('result').innerText)")
+        print('SELFTEST_SHOWN ' + str(shown), flush=True)       # the text the user sees in the result box
         window.destroy()
 
     threading.Thread(target=run, daemon=True).start()
