@@ -38,6 +38,7 @@ CACHE_ROOT = cache_root()
 VENV_DIR = CACHE_ROOT / 'venv'
 RUNTIME_PYTHON = VENV_DIR / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 TESSDATA_DIR = CACHE_ROOT / 'tessdata'
+RAPID_MODEL_DIR = CACHE_ROOT / 'rapidocr-models'
 SETUP_MARKER = CACHE_ROOT / '.runtime-v3-ready'
 OCR_MODELS = {
     'eng': '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2',
@@ -60,6 +61,25 @@ RUNTIME_DEPS = (
     'tifffile==2025.5.10; python_version < "3.11"', 'tifffile==2026.3.3; python_version == "3.11"',
     'tifffile==2026.12.12; python_version >= "3.12"',
 )
+# RapidOCR (Apache-2.0) runs the PaddleOCR PP-OCRv5 Korean recogniser with onnxruntime (MIT). onnxruntime 1.32.0 has
+# wheels for CPython 3.11-3.14 on Windows x64/arm64 and macOS arm64 only; elsewhere setup skips it and Tesseract is
+# used. rapidocr itself is installed with --no-deps because it asks for opencv-python-headless, which would overwrite
+# the cv2 of opencv-python; its other requirements are pinned here.
+# add_rapidocr() checks the platform first, so the pins carry no environment marker.
+RAPID_DEPS = tuple(pin for pin in (
+    'onnxruntime==1.32.0', 'flatbuffers==26.12.11', 'protobuf==7.37.1', 'pyclipper==1.4.0', 'shapely==2.2.0',
+    'six==1.17.0', 'pyyaml==6.0.5', 'omegaconf==2.4.0', 'tqdm==4.70.2', 'colorlog==6.12.0', 'requests==2.34.2',
+    'certifi==2026.11.20', 'charset-normalizer==3.5.3', 'idna==3.22', 'urllib3==2.8.1'))
+RAPID_PACKAGE = 'rapidocr==3.10.1'
+RAPID_MODEL_BASE = 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/'
+RAPID_MODELS = {   # file: (path under RAPID_MODEL_BASE, sha256) -- the pins rapidocr 3.10.1 itself checks
+    'PP-OCRv6_det_small.onnx': ('PP-OCRv6/det/PP-OCRv6_det_small.onnx',
+                                '090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f'),
+    'ch_ppocr_mobile_v2.0_cls_mobile.onnx': ('PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx',
+                                             'e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c'),
+    'korean_PP-OCRv5_rec_mobile.onnx': ('PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx',
+                                        'cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b'),
+}
 # Optional PDF back end, licensed AGPL-3.0 (or Artifex commercial). Installed only by --setup --with-pymupdf.
 OPTIONAL_PYMUPDF = 'pymupdf==1.28.2'
 # Font of the text style every converted TEXT uses. Malgun Gothic (malgun.ttf) is the Korean system font of
@@ -180,6 +200,9 @@ def check_report(tools=None):
          f'not set up. Run: python "{Path(__file__).resolve()}" --setup')
     models = [TESSDATA_DIR / f'{lang}.traineddata' for lang in OCR_MODELS]
     line('OCR models (kor, eng)', TESSDATA_DIR if all(p.is_file() for p in models) else None, 'downloaded by --setup')
+    rapid = all((RAPID_MODEL_DIR / name).is_file() for name in RAPID_MODELS)
+    print(f"  [{'OK' if rapid else 'OPTIONAL'}] RapidOCR Korean models: "
+          f"{RAPID_MODEL_DIR if rapid else 'not installed (Python 3.11+ on Windows or Apple-silicon Mac); Tesseract is used'}")
     line('Tesseract OCR', tools['tesseract'], 'install: ' + install_hint('tesseract') + ' (or convert with --no-ocr)')
     writers = [f'{name}={tools[name]}' for name in ('autocad', 'oda') if tools[name]]
     if tools['dxf2dwg'] and tools['dwg2dxf']:
@@ -192,6 +215,12 @@ def check_report(tools=None):
 
 def pymupdf_installed():
     return bool(glob.glob(str(VENV_DIR / '**' / 'site-packages' / 'pymupdf-*.dist-info'), recursive=True))
+
+
+def rapid_installed():
+    return (RUNTIME_PYTHON.is_file() and all((RAPID_MODEL_DIR / name).is_file() for name in RAPID_MODELS) and
+            subprocess.run([str(RUNTIME_PYTHON), '-I', '-c', 'import rapidocr, onnxruntime'],
+                           capture_output=True).returncode == 0)
 
 
 def runtime_ready():
@@ -229,13 +258,47 @@ def step(args):
     subprocess.run([str(a) for a in args], check=True)
 
 
-def install_packages(packages):
+def install_packages(packages, no_deps=False):
     uv = shutil.which('uv')
+    extra = ['--no-deps'] if no_deps else []
     if uv:
-        step([uv, 'pip', 'install', '--no-config', '--only-binary', ':all:', '--python', RUNTIME_PYTHON, *packages])
+        step([uv, 'pip', 'install', '--no-config', '--only-binary', ':all:', *extra, '--python', RUNTIME_PYTHON,
+              *packages])
     else:
         step([RUNTIME_PYTHON, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
-              '--only-binary=:all:', *packages])
+              '--only-binary=:all:', *extra, *packages])
+
+
+def add_rapidocr(download):
+    """Install RapidOCR and its three model files (sha256-checked). Returns a note; never fails the setup."""
+    probe = subprocess.run([str(RUNTIME_PYTHON), '-I', '-c',
+                            'import sys, platform; print(int(sys.version_info >= (3, 11) and not '
+                            '(sys.platform == "darwin" and platform.machine() == "x86_64")))'],
+                           capture_output=True, text=True)
+    if probe.stdout.strip() != '1':
+        return 'RapidOCR skipped: no onnxruntime wheel for this Python/platform; Tesseract is used'
+    try:
+        install_packages(RAPID_DEPS)
+        install_packages([RAPID_PACKAGE], no_deps=True)
+        RAPID_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        for name, (rel, expected) in RAPID_MODELS.items():
+            target = RAPID_MODEL_DIR / name
+            if target.is_file() and sha256_file(target) == expected:
+                continue
+            download(RAPID_MODEL_BASE + rel, target, expected)
+        step([RUNTIME_PYTHON, '-I', '-c', 'import rapidocr, onnxruntime'])
+        return 'RapidOCR ready'
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        return f'RapidOCR not installed ({exc}); Tesseract is used'
+
+
+def sha256_file(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def add_pymupdf():
@@ -252,6 +315,8 @@ def setup_runtime(with_pymupdf=False):
         if runtime_ready():
             if with_pymupdf and not pymupdf_installed():
                 add_pymupdf()
+            if not rapid_installed():
+                print(add_rapidocr(download_checked), flush=True)
             print(f'PDF-to-DWG runtime ready: {CACHE_ROOT}')
             return
         if VENV_DIR.exists():
@@ -292,8 +357,22 @@ def setup_runtime(with_pymupdf=False):
             pending = dest.with_suffix('.pending')
             pending.write_bytes(model)
             pending.replace(dest)
+        print(add_rapidocr(download_checked), flush=True)
         SETUP_MARKER.touch()
         print(f'PDF-to-DWG runtime ready: {CACHE_ROOT}')
+
+
+def download_checked(url, dest, expected, limit=60_000_000):
+    import hashlib
+    from urllib.request import urlopen
+    print(f'+ download {url}', flush=True)
+    with urlopen(url, timeout=120) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit or hashlib.sha256(data).hexdigest() != expected:
+        raise RuntimeError(f'Checksum mismatch for {dest.name}')
+    pending = dest.with_suffix('.pending')
+    pending.write_bytes(data)
+    pending.replace(dest)
 
 
 def launch(argv):
@@ -1023,7 +1102,90 @@ def ocr_once(image,job,lang,tessdata,variant,rotation=0,psm=11):
     return rows
 
 
-def read_labels(gray,job,lang,tessdata):
+_RAPID=None
+
+
+def rapid_available():
+    """RapidOCR usable offline: the package imports and the three pinned model files are in the runtime cache."""
+    if not all((RAPID_MODEL_DIR / name).is_file() for name in RAPID_MODELS):
+        return False
+    try:
+        import rapidocr, onnxruntime  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def rapid_engine():
+    """RapidOCR (Apache-2.0) with the PaddleOCR PP-OCRv5 Korean recogniser, run by onnxruntime (MIT)."""
+    global _RAPID
+    if _RAPID is None:
+        from rapidocr import RapidOCR, LangRec, OCRVersion, ModelType
+        params={'Global.log_level':'error','Rec.lang_type':LangRec.KOREAN,'Rec.ocr_version':OCRVersion.PPOCRV5,
+                'Rec.model_type':ModelType.MOBILE}
+        params['Global.model_root_dir']=str(RAPID_MODEL_DIR)
+        _RAPID=RapidOCR(params=params)
+    return _RAPID
+
+
+def clean_label(value):
+    return re.sub(r'^[^0-9A-Za-z가-힣(<]+|[^0-9A-Za-z가-힣)>%]+$','',value.strip())
+
+
+def rapid_words(gray):
+    """Words from RapidOCR on overlapping tiles at full resolution; tall boxes are re-read turned 90 degrees."""
+    engine=rapid_engine()
+    h,w=gray.shape
+    size,overlap=1800,240
+    found=[]
+    ys=list(range(0,max(1,h-overlap),size-overlap)) or [0]
+    xs=list(range(0,max(1,w-overlap),size-overlap)) or [0]
+    for y0 in ys:
+        for x0 in xs:
+            tile=gray[y0:y0+size,x0:x0+size]
+            if tile.size==0 or tile.min()>200:
+                continue
+            result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=True,use_rec=True)
+            if getattr(result,'boxes',None) is None or getattr(result,'txts',None) is None:
+                continue
+            for box,text,score in zip(result.boxes,result.txts,result.scores):
+                box=np.asarray(box,float)
+                bx0,by0=box.min(0); bx1,by1=box.max(0)
+                bw,bh=bx1-bx0,by1-by0
+                gx,gy=int(round(bx0))+x0,int(round(by0))+y0
+                if bh>1.3*bw and bh>12:
+                    pad=3
+                    crop=gray[max(0,gy-pad):gy+int(bh)+pad,max(0,gx-pad):gx+int(bw)+pad]
+                    best=(0.,'')
+                    for code in (cv2.ROTATE_90_CLOCKWISE,cv2.ROTATE_90_COUNTERCLOCKWISE):
+                        turned=cv2.cvtColor(cv2.rotate(crop,code),cv2.COLOR_GRAY2BGR)
+                        read=engine(turned,use_det=False,use_cls=False,use_rec=True)
+                        if read.txts and read.scores[0]>best[0]:
+                            best=(float(read.scores[0]),read.txts[0])
+                    score,text,vertical=best[0],best[1],True
+                else:
+                    vertical=False
+                value=clean_label(str(text))
+                if value and score>=.5:
+                    found.append(Word(value,(gx,gy,int(round(bw)),int(round(bh))),float(score)*100,vertical))
+    return found
+
+
+def read_labels(gray,job,lang,tessdata,engine='tesseract'):
+    if engine=='rapid':
+        found=rapid_words(gray)
+        unique=[]
+        for word in sorted(found,key=lambda item:item.confidence,reverse=True):
+            x,y,w,h=word.box
+            if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
+                   abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
+                continue
+            unique.append(word)
+        return unique
+    return read_labels_tesseract(gray,job,lang,tessdata)
+
+
+def read_labels_tesseract(gray,job,lang,tessdata):
     ink=cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY_INV,31,9)
     h,w=ink.shape
     hor=cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((1,max(35,int(w*.023))),np.uint8))
@@ -1270,7 +1432,7 @@ def mark_parallel_edges(paths,sx,sy):
 
 def raster_page(msp,gray,dpi,args,x_offset,job):
     gray,angle=deskew(gray)
-    words=[] if args.no_ocr else read_labels(gray,job,args.lang,args.tessdata)
+    words=[] if args.no_ocr else read_labels(gray,job,args.lang,args.tessdata,args.ocr_engine_resolved)
     fallback=25.4/dpi*(args.paper_scale or 100)
     if args.mm_per_pixel:
         sx=sy=args.mm_per_pixel
@@ -1322,7 +1484,7 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
                      (x_offset+(x+w/2)*sx,(heights-y-h/2)*sy),align=TextEntityAlignment.MIDDLE_CENTER)
     return gray.shape[1]*sx,{'deskew_degrees':angle,'mm_per_pixel_xy':[sx,sy],'scale_source':mode,
                            'scale_observations_x':x_samples,'scale_observations_y':y_samples,
-                           'ocr_words':len(words),'emitted_text':len(kept),'possible_wall_edges':len(paired),
+                           'ocr_words':len(words),'ocr_engine':None if args.no_ocr else args.ocr_engine_resolved,'emitted_text':len(kept),'possible_wall_edges':len(paired),
                            'processing_dpi':dpi,'scale_verified':mode!='nominal paper scale; model scale unverified'}
 
 
@@ -1442,6 +1604,9 @@ def main():
     parser.add_argument('--lang',default='kor+eng')
     parser.add_argument('--tessdata',type=Path)
     parser.add_argument('--no-ocr',action='store_true')
+    parser.add_argument('--ocr-engine',choices=['auto','rapid','tesseract'],default='auto',
+                        help='OCR for scans: rapid (RapidOCR, PaddleOCR Korean model, no separate program), '
+                             'tesseract, or auto (rapid when installed, else tesseract)')
     parser.add_argument('--dwg-engine',choices=['auto','autocad','oda','libredwg','none'],default='auto',
                         help='auto tries AutoCAD, then ODA File Converter, then LibreDWG, else writes DXF only')
     args=parser.parse_args()
@@ -1481,11 +1646,15 @@ def main():
     except ToolMissing as exc:
         parser.error(str(exc))
     TESSERACT=find_tesseract()
-    if args.mode!='vector' and not args.no_ocr and args.tessdata:
+    args.ocr_engine_resolved=('rapid' if args.ocr_engine=='rapid' or (args.ocr_engine=='auto' and rapid_available())
+                              else 'tesseract')
+    if args.ocr_engine=='rapid' and not rapid_available():
+        parser.error('RapidOCR is not installed in this runtime; run --setup, or choose --ocr-engine tesseract')
+    if args.ocr_engine_resolved=='tesseract' and args.mode!='vector' and not args.no_ocr and args.tessdata:
         missing=[lang for lang in args.lang.split('+') if not (args.tessdata/f'{lang}.traineddata').is_file()]
         if missing:
             parser.error(f'OCR model(s) {missing} not in {args.tessdata}; run --setup or pass --tessdata')
-    if not args.no_ocr and args.mode!='vector' and not TESSERACT:
+    if args.ocr_engine_resolved=='tesseract' and not args.no_ocr and args.mode!='vector' and not TESSERACT:
         parser.error('Tesseract OCR not found. Install: '+install_hint('tesseract')+' -- or choose --no-ocr')
     doc=ezdxf.new('R2010',units=4)
     msp=doc.modelspace()
