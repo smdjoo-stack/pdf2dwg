@@ -4,74 +4,101 @@
 <meta charset="utf-8">
 <title>PDF → DWG</title>
 <style>
+  /* Style: editorial ("깔끔한 잡지형") - serif display titles, wide margins, calm paper and ink colours.
+     System fonts only (no download): Latin serif first, then a Korean myeongjo for Hangul glyphs. */
   :root {
-    --bg: #f5f6f8; --card: #ffffff; --ink: #1c2330; --muted: #5d6675; --line: #dfe3ea;
-    --accent: #1f6feb; --accent-ink: #ffffff; --accent-soft: #e8f0fe;
-    --ok: #1a7f37; --ok-soft: #e6f4ea; --warn: #9a6700; --warn-soft: #fff8e1; --bad: #c62828; --bad-soft: #fdecea;
-    --radius: 14px;
+    --bg: #f6f4ef; --card: #fbfaf7; --ink: #1f1d1a; --muted: #645f56; --line: #d9d4c9; --rule: #1f1d1a;
+    --accent: #2f5e4f; --accent-ink: #fbfaf7; --accent-soft: #e9efe9;
+    --ok: #2f6b45; --ok-soft: #eaf1ea; --warn: #8a5a00; --warn-soft: #f7efdc; --bad: #a3322b; --bad-soft: #f6e6e2;
+    --serif: "Iowan Old Style", Charter, Georgia, "AppleMyungjo", "Nanum Myeongjo", "NanumMyeongjo", Batang, "바탕", serif;
+    --sans: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", "Noto Sans KR", sans-serif;
+    --pad: clamp(20px, 7vw, 56px);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #15181e; --card: #1e232b; --ink: #e8ebf0; --muted: #a0a8b5; --line: #323946;
-            --accent: #4c8dff; --accent-soft: #1d2a40; --ok: #4ac26b; --ok-soft: #17301f;
-            --warn: #e3b341; --warn-soft: #33290f; --bad: #ff6b6b; --bad-soft: #3a1c1c; }
+    :root { --bg: #171614; --card: #1f1e1b; --ink: #ece8df; --muted: #a9a397; --line: #3a3732; --rule: #ece8df;
+            --accent: #8fc3ad; --accent-ink: #171614; --accent-soft: #22302a; --ok: #8fc3a0; --ok-soft: #1c2a20;
+            --warn: #e0b35a; --warn-soft: #2f2716; --bad: #f08b80; --bad-soft: #36201d; }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
-  body { background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "Apple SD Gothic Neo",
-         "Malgun Gothic", "Segoe UI", "Noto Sans KR", sans-serif; -webkit-user-select: none; user-select: none; }
-  main { max-width: 640px; margin: 0 auto; padding: 22px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
-  header { display: flex; align-items: center; justify-content: space-between; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  h1 small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
-  .lang { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-  .lang button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; font: inherit;
-                 font-size: 13px; cursor: pointer; }
-  .lang button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
-  #drop { border: 2px dashed var(--line); border-radius: var(--radius); background: var(--card); padding: 34px 20px;
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 15px/1.6 var(--sans); word-break: keep-all;
+         overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+  main { max-width: 680px; margin: 0 auto; padding: clamp(18px, 4vh, 40px) var(--pad) 28px;
+         display: flex; flex-direction: column; gap: clamp(16px, 2.6vh, 24px); }
+  header { display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 6px 16px;
+           padding-bottom: clamp(14px, 2.4vh, 22px); border-bottom: 1px solid var(--rule); }
+  .kicker { grid-column: 1; font-size: 11.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+  h1 { grid-column: 1 / -1; margin: 0; font: 600 clamp(30px, 6.4vw, 44px)/1.12 var(--serif); letter-spacing: -0.015em; }
+  h1 small { display: block; margin-top: 10px; font: 400 clamp(14px, 2.3vw, 16px)/1.55 var(--sans); color: var(--muted);
+             letter-spacing: 0; max-width: 34em; }
+  .lang { grid-column: 2; grid-row: 1; display: flex; gap: 2px; }
+  .lang button { border: 0; background: transparent; color: var(--muted); padding: 2px 6px; font: inherit;
+                 font-size: 13px; cursor: pointer; border-bottom: 1px solid transparent; }
+  .lang button:hover { color: var(--ink); }
+  .lang button[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+  .lang button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 18px 20px; }
+  #drop { border: 1px dashed #b9b2a4; border-radius: 4px; background: var(--card); padding: clamp(24px, 5vh, 40px) 20px;
           text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+  @media (prefers-color-scheme: dark) { #drop { border-color: #5a554c; } }
   #drop:hover, #drop.over { border-color: var(--accent); background: var(--accent-soft); }
-  #drop:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  #drop svg { width: 46px; height: 46px; color: var(--accent); }
-  #drop .big { font-size: 17px; font-weight: 600; margin: 8px 0 2px; }
+  #drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  #drop svg { width: 34px; height: 34px; color: var(--muted); }
+  #drop:hover svg, #drop.over svg, #drop.has-file svg { color: var(--accent); }
+  #drop .big { font: 600 clamp(16px, 2.6vw, 18px)/1.4 var(--sans); margin: 10px 0 4px; }
   #drop .small { color: var(--muted); font-size: 13px; }
   #drop.has-file { border-style: solid; border-color: var(--accent); }
   #fileName { font-weight: 600; word-break: break-all; }
-  .btn { font: inherit; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
-         padding: 8px 14px; cursor: pointer; }
-  .btn:hover { border-color: var(--accent); }
-  .btn:focus-visible, #convert:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  #convert { width: 100%; font: inherit; font-size: 18px; font-weight: 700; padding: 15px; border: 0;
-             border-radius: 12px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
-  #convert:disabled { opacity: .45; cursor: default; }
-  details { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 18px; }
-  summary { cursor: pointer; padding: 13px 0; color: var(--muted); font-size: 14px; }
-  .opts { display: grid; grid-template-columns: 120px 1fr; gap: 12px 14px; align-items: center; padding: 4px 0 16px; }
+  .btn { font: inherit; font-size: 14px; border-radius: 3px; border: 1px solid var(--line); background: transparent;
+         color: var(--ink); padding: 8px 14px; cursor: pointer; }
+  .btn:hover { border-color: var(--ink); }
+  .btn:focus-visible, #convert:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  #convert { width: 100%; font: 600 18px/1.2 var(--sans); letter-spacing: .01em; padding: 17px; border: 0;
+             border-radius: 3px; background: var(--ink); color: var(--bg); cursor: pointer; transition: background .15s; }
+  #convert:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+  #convert:disabled { opacity: .35; cursor: default; }
+  details { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 0 2px; }
+  summary { cursor: pointer; padding: 12px 0; color: var(--muted); font-size: 14px; }
+  summary:hover { color: var(--ink); }
+  summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .opts { display: grid; grid-template-columns: minmax(84px, 120px) minmax(0, 1fr); gap: 14px 16px; align-items: center;
+          padding: 6px 0 18px; }
   .opts label { color: var(--muted); font-size: 14px; }
-  select, input[type=number] { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
-                               background: var(--card); color: var(--ink); }
+  select, input[type=number] { font: inherit; font-size: 14px; padding: 6px 8px; border-radius: 3px;
+                               border: 1px solid var(--line); background: var(--card); color: var(--ink); max-width: 100%; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .hint { color: var(--muted); font-size: 12.5px; grid-column: 2; margin-top: -6px; }
-  #outDir { font-size: 13px; color: var(--muted); word-break: break-all; }
-  .bar { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; }
+  .hint { color: var(--muted); font-size: 12.5px; grid-column: 2; margin-top: -8px; }
+  #outDir { font-size: 13px; color: var(--muted); word-break: break-all; margin-top: 4px; }
+  .bar { height: 4px; background: var(--line); overflow: hidden; }
   .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
-  #stage { margin: 10px 0 0; color: var(--muted); display: flex; justify-content: space-between; }
-  .result h2 { font-size: 17px; margin: 0 0 6px; display: flex; gap: 8px; align-items: center; }
+  #stage { margin: 12px 0 0; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
+  #pct { font: 500 15px var(--serif); color: var(--ink); font-variant-numeric: tabular-nums; }
+  .result { border-left-width: 3px; }
+  .result h2 { font: 600 clamp(20px, 3.4vw, 24px)/1.3 var(--serif); margin: 0 0 8px; }
   .result p { margin: 4px 0; }
-  .result.ok { border-color: var(--ok); background: var(--ok-soft); }
-  .result.bad { border-color: var(--bad); background: var(--bad-soft); }
-  .note { border-left: 4px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 6px;
-          margin-top: 10px; font-size: 14px; }
-  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
-  .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-  a { color: var(--accent); cursor: pointer; }
+  .result.ok { border-left-color: var(--ok); }
+  .result.ok h2 { color: var(--ok); }
+  .result.bad { border-left-color: var(--bad); }
+  .result.bad h2 { color: var(--bad); }
+  .note { border-left: 2px solid var(--warn); background: var(--warn-soft); padding: 9px 12px; margin-top: 12px; font-size: 14px; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .primary { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
+  .primary:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  a { color: var(--accent); cursor: pointer; text-underline-offset: 2px; }
   [hidden] { display: none !important; }
-  footer { text-align: center; color: var(--muted); font-size: 12px; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+  @media (max-width: 600px) {
+    .opts { grid-template-columns: 1fr; gap: 6px; }
+    .opts label { margin-top: 8px; }
+    .hint { grid-column: 1; margin-top: 0; }
+    .opts select { width: 100%; }
+  }
 </style>
 </head>
 <body>
 <main>
   <header>
+    <div class="kicker">pdf2dwg</div>
     <h1><span data-t="title"></span><small data-t="subtitle"></small></h1>
     <div class="lang" role="group" aria-label="Language">
       <button id="lang-ko" aria-pressed="true">한국어</button>
