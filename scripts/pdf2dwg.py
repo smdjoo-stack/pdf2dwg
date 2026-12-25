@@ -68,10 +68,10 @@ RUNTIME_DEPS = (
 # used. rapidocr itself is installed with --no-deps because it asks for opencv-python-headless, which would overwrite
 # the cv2 of opencv-python; its other requirements are pinned here.
 # add_rapidocr() checks the platform first, so the pins carry no environment marker.
-RAPID_DEPS = tuple(pin for pin in (
+RAPID_DEPS = (
     'onnxruntime==1.32.0', 'flatbuffers==26.12.11', 'protobuf==7.37.1', 'pyclipper==1.4.0', 'shapely==2.2.0',
     'six==1.17.0', 'pyyaml==6.0.5', 'omegaconf==2.4.0', 'tqdm==4.70.2', 'colorlog==6.12.0', 'requests==2.34.2',
-    'certifi==2026.11.20', 'charset-normalizer==3.5.3', 'idna==3.22', 'urllib3==2.8.1'))
+    'certifi==2026.11.20', 'charset-normalizer==3.5.3', 'idna==3.22', 'urllib3==2.8.1')
 RAPID_PACKAGE = 'rapidocr==3.10.1'
 RAPID_MODEL_BASE = 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/'
 RAPID_MODELS = {   # file: (path under RAPID_MODEL_BASE, sha256) -- the pins rapidocr 3.10.1 itself checks
@@ -1143,6 +1143,24 @@ def clean_label(value):
     return re.sub(r'^[^0-9A-Za-z가-힣(<]+|[^0-9A-Za-z가-힣)>%]+$','',value.strip())
 
 
+def ink_box(gray,x,y,w,h):
+    """Shrink a detector box to the ink inside it. RapidOCR boxes are padded (unclipped) around the text, while the
+    scale measurement expects word boxes as tight as Tesseract's. Rows or columns that are almost all ink are lines
+    crossing the padded box (dimension or wall lines), not text, and are ignored."""
+    x,y=max(0,x),max(0,y)
+    crop=gray[y:y+h,x:x+w]
+    if crop.size==0:
+        return x,y,w,h
+    level,_=cv2.threshold(crop,0,255,cv2.THRESH_BINARY_INV+cv2.THRESH_OTSU)
+    ink=crop<min(level,170)
+    ink[ink.mean(1)>.8,:]=False
+    ink[:,ink.mean(0)>.8]=False
+    ys,xs=np.nonzero(ink)
+    if len(xs)<4:
+        return x,y,w,h
+    return x+int(xs.min()),y+int(ys.min()),int(xs.max()-xs.min()+1),int(ys.max()-ys.min()+1)
+
+
 def rapid_words(gray):
     """Words from RapidOCR on overlapping tiles at full resolution; tall boxes are re-read turned 90 degrees."""
     engine=rapid_engine()
@@ -1163,6 +1181,12 @@ def rapid_words(gray):
                 box=np.asarray(box,float)
                 bx0,by0=box.min(0); bx1,by1=box.max(0)
                 bw,bh=bx1-bx0,by1-by0
+                th,tw=tile.shape
+                # A box touching an inner tile edge is cut off there; the neighbouring tile, which overlaps by more
+                # than a text height, holds the whole word.
+                if ((y0>0 and by0<=2) or (x0>0 and bx0<=2) or (y0+th<h and by1>=th-3) or
+                        (x0+tw<w and bx1>=tw-3)):
+                    continue
                 gx,gy=int(round(bx0))+x0,int(round(by0))+y0
                 if bh>1.3*bw and bh>12:
                     pad=3
@@ -1178,22 +1202,32 @@ def rapid_words(gray):
                     vertical=False
                 value=clean_label(str(text))
                 if value and score>=.5:
-                    found.append(Word(value,(gx,gy,int(round(bw)),int(round(bh))),float(score)*100,vertical))
+                    found.append(Word(value,ink_box(gray,gx,gy,int(round(bw)),int(round(bh))),float(score)*100,
+                                      vertical))
     return found
 
 
 def read_labels(gray,job,lang,tessdata,engine='tesseract'):
-    if engine=='rapid':
-        found=rapid_words(gray)
-        unique=[]
-        for word in sorted(found,key=lambda item:item.confidence,reverse=True):
-            x,y,w,h=word.box
-            if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
-                   abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
-                continue
-            unique.append(word)
-        return unique
-    return read_labels_tesseract(gray,job,lang,tessdata)
+    """engine: 'tesseract', 'rapid', or 'both' (RapidOCR first; Tesseract words are added only where RapidOCR found
+    nothing, because the detector misses some small figures that Tesseract reads)."""
+    if engine=='tesseract':
+        return read_labels_tesseract(gray,job,lang,tessdata)
+    unique=[]
+    for word in sorted(rapid_words(gray),key=lambda item:item.confidence,reverse=True):
+        x,y,w,h=word.box
+        if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
+               abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
+            continue
+        unique.append(word)
+    if engine=='both':
+        rapid=list(unique)
+        def free(box):
+            x,y,w,h=box
+            cx,cy=x+w/2,y+h/2
+            return not any(a-2<=cx<=a+c+2 and b-2<=cy<=b+d+2 or x<=a+c/2<=x+w and y<=b+d/2<=y+h
+                           for a,b,c,d in (o.box for o in rapid))
+        unique+=[word for word in read_labels_tesseract(gray,job,lang,tessdata) if free(word.box)]
+    return unique
 
 
 def read_labels_tesseract(gray,job,lang,tessdata):
@@ -1620,9 +1654,10 @@ def main():
     parser.add_argument('--layers',choices=['auto','single'],default='auto',
                         help='vector PDFs: auto = one layer per PDF layer, or per colour when the PDF has none; '
                              'single = everything on PDF_VECTOR (as in v1.0.0)')
-    parser.add_argument('--ocr-engine',choices=['auto','rapid','tesseract'],default='auto',
+    parser.add_argument('--ocr-engine',choices=['auto','both','rapid','tesseract'],default='auto',
                         help='OCR for scans: rapid (RapidOCR, PaddleOCR Korean model, no separate program), '
-                             'tesseract, or auto (rapid when installed, else tesseract)')
+                             'tesseract, both (RapidOCR, plus Tesseract words where RapidOCR found none), or auto '
+                             '(both when both are installed, else whichever is)')
     parser.add_argument('--dwg-engine',choices=['auto','autocad','oda','libredwg','none'],default='auto',
                         help='auto tries AutoCAD, then ODA File Converter, then LibreDWG, else writes DXF only')
     args=parser.parse_args()
@@ -1662,15 +1697,19 @@ def main():
     except ToolMissing as exc:
         parser.error(str(exc))
     TESSERACT=find_tesseract()
-    args.ocr_engine_resolved=('rapid' if args.ocr_engine=='rapid' or (args.ocr_engine=='auto' and rapid_available())
-                              else 'tesseract')
-    if args.ocr_engine=='rapid' and not rapid_available():
+    tesseract_ready=bool(TESSERACT) and (not args.tessdata or all(
+        (args.tessdata/f'{lang}.traineddata').is_file() for lang in args.lang.split('+')))
+    if args.ocr_engine in ('rapid','both') and not rapid_available():
         parser.error('RapidOCR is not installed in this runtime; run --setup, or choose --ocr-engine tesseract')
-    if args.ocr_engine_resolved=='tesseract' and args.mode!='vector' and not args.no_ocr and args.tessdata:
+    if args.ocr_engine=='auto':
+        args.ocr_engine_resolved=(('both' if tesseract_ready else 'rapid') if rapid_available() else 'tesseract')
+    else:
+        args.ocr_engine_resolved=args.ocr_engine
+    if args.ocr_engine_resolved in ('tesseract','both') and args.mode!='vector' and not args.no_ocr and args.tessdata:
         missing=[lang for lang in args.lang.split('+') if not (args.tessdata/f'{lang}.traineddata').is_file()]
         if missing:
             parser.error(f'OCR model(s) {missing} not in {args.tessdata}; run --setup or pass --tessdata')
-    if args.ocr_engine_resolved=='tesseract' and not args.no_ocr and args.mode!='vector' and not TESSERACT:
+    if args.ocr_engine_resolved in ('tesseract','both') and not args.no_ocr and args.mode!='vector' and not TESSERACT:
         parser.error('Tesseract OCR not found. Install: '+install_hint('tesseract')+' -- or choose --no-ocr')
     doc=ezdxf.new('R2010',units=4)
     msp=doc.modelspace()
