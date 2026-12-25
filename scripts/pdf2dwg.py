@@ -38,7 +38,9 @@ CACHE_ROOT = cache_root()
 VENV_DIR = CACHE_ROOT / 'venv'
 RUNTIME_PYTHON = VENV_DIR / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 TESSDATA_DIR = CACHE_ROOT / 'tessdata'
-RAPID_MODEL_DIR = CACHE_ROOT / 'rapidocr-models'
+FROZEN = bool(getattr(sys, 'frozen', False))   # inside the packaged app (PyInstaller): every package is bundled
+RAPID_MODEL_DIR = (Path(os.environ['PDF2DWG_RAPID_MODELS']) if os.environ.get('PDF2DWG_RAPID_MODELS') else
+                   Path(getattr(sys, '_MEIPASS', '.')) / 'rapidocr-models' if FROZEN else CACHE_ROOT / 'rapidocr-models')
 SETUP_MARKER = CACHE_ROOT / '.runtime-v3-ready'
 OCR_MODELS = {
     'eng': '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2',
@@ -407,7 +409,9 @@ def launch(argv):
         check_report()
         return 0
     if argv == ['--check']:
-        return 0 if check_report() and runtime_ready() else 1
+        return 0 if check_report() and (FROZEN or runtime_ready()) else 1
+    if FROZEN:
+        return None          # the packaged app carries its own runtime; convert in this process
     if not runtime_ready():
         print(f'PDF-to-DWG runtime missing. Run: python "{Path(__file__).resolve()}" --setup', file=sys.stderr)
         return 3
@@ -435,6 +439,13 @@ from skimage.morphology import skeletonize
 LAYERS = {'PDF_VECTOR':7, 'SCAN_LINE':7, 'SCAN_CURVE':7, 'POSSIBLE_WALL_EDGE':7,
           'TEXT':3, 'DIM_TEXT':2, 'TITLE_FRAME':8}
 POINT_MM = 25.4 / 72
+
+
+def progress(percent, stage, page=None, pages=None):
+    """Machine-readable progress for the GUI (stderr, only when PDF2DWG_PROGRESS is set): '@@progress 42 ocr 1/3'."""
+    if os.environ.get('PDF2DWG_PROGRESS'):
+        where = f' {page}/{pages}' if page else ''
+        print(f'@@progress {int(percent)} {stage}{where}', file=sys.stderr, flush=True)
 
 
 class ToolMissing(RuntimeError):
@@ -1432,6 +1443,7 @@ def mark_parallel_edges(paths,sx,sy):
 
 def raster_page(msp,gray,dpi,args,x_offset,job):
     gray,angle=deskew(gray)
+    progress(args._pct(.15),'ocr',*args._page)
     words=[] if args.no_ocr else read_labels(gray,job,args.lang,args.tessdata,args.ocr_engine_resolved)
     fallback=25.4/dpi*(args.paper_scale or 100)
     if args.mm_per_pixel:
@@ -1456,6 +1468,7 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
                     'two points and their real length).')
         sx,sy=sx or sy or fallback,sy or sx or fallback
     heights=gray.shape[0]
+    progress(args._pct(.65),'lines',*args._page)
     paths=list(extracted_polylines(gray,words,dpi))
     paired=mark_parallel_edges(paths,sx,sy)
     for i,(points,layer) in enumerate(paths):
@@ -1604,6 +1617,9 @@ def main():
     parser.add_argument('--lang',default='kor+eng')
     parser.add_argument('--tessdata',type=Path)
     parser.add_argument('--no-ocr',action='store_true')
+    parser.add_argument('--layers',choices=['auto','single'],default='auto',
+                        help='vector PDFs: auto = one layer per PDF layer, or per colour when the PDF has none; '
+                             'single = everything on PDF_VECTOR (as in v1.0.0)')
     parser.add_argument('--ocr-engine',choices=['auto','rapid','tesseract'],default='auto',
                         help='OCR for scans: rapid (RapidOCR, PaddleOCR Korean model, no separate program), '
                              'tesseract, or auto (rapid when installed, else tesseract)')
@@ -1679,7 +1695,10 @@ def main():
                 report['template']=apply_template(doc,args.template,work)
             indices=[args.page-1] if args.page is not None else range(len(source))
             x_offset=0.
-            for i in indices:
+            for n,i in enumerate(indices):
+                args._page=(n+1,len(indices))
+                args._pct=lambda f,n=n,total=len(indices): 5+85*(n+f)/total
+                progress(args._pct(0),'page',*args._page)
                 count=len(msp)
                 folder=work/f'page-{i+1}'
                 folder.mkdir()
@@ -1694,6 +1713,9 @@ def main():
                     detected,paths,coverage=pdf_mode(page)
                     mode=detected if args.mode=='auto' else args.mode
                     if mode=='vector':
+                        if args.layers=='single':
+                            page.path_styles=None
+                            page.span_layers=None
                         width,info=vector_page(msp,page,paths,args.paper_scale or 1,x_offset)
                     else:
                         dpi,why=choose_dpi(args,page.image_ppi)
@@ -1706,11 +1728,13 @@ def main():
                 x_offset+=width*1.05
             if not len(msp):
                 raise ValueError('No editable drawing entities were recovered')
+            progress(90,'save')
             report['dxf_audit']=audit_doc(doc)
             staged=[work/p.name for p in output]
             doc.saveas(staged[0])
             report['dwg_reopen']={'exporter':None,'note':'no DWG writer available; DXF only'}
             failures=[]
+            progress(94,'dwg')
             for engine in engines:
                 try:
                     report['dwg_reopen']=dwg_output(staged[0],staged[1],engine,work)
@@ -1737,6 +1761,7 @@ def main():
                 raise
     finally:
         source.close()
+    progress(100,'done')
     print(json.dumps({'dxf':str(output[0]),'dwg':str(output[1]) if output[1].exists() else None,'report':str(output[2])},
                      ensure_ascii=False))
     if engines and not output[1].exists():
@@ -1752,14 +1777,19 @@ TESSERACT=None
 DEFAULT_DPI=248
 
 
-if __name__=='__main__':
+def run_cli():
+    """main() with the documented exit codes; also the entry of the packaged GUI app (pdf2dwg --engine ...)."""
     try:
-        sys.exit(main())
+        return main()
     except ScaleUnverified as exc:
         print(f'pdf2dwg: stopped: {exc}', file=sys.stderr)
-        sys.exit(EXIT_SCALE_UNVERIFIED)
+        return EXIT_SCALE_UNVERIFIED
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         if os.environ.get('PDF2DWG_DEBUG'):
             raise
         print(f'pdf2dwg: error: {exc}', file=sys.stderr)
-        sys.exit(1)
+        return 1
+
+
+if __name__=='__main__':
+    sys.exit(run_cli())
