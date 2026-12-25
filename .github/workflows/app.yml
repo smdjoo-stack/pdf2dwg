@@ -61,6 +61,7 @@ jobs:
             EXE="$T/app/PDF2DWG.app/Contents/MacOS/PDF2DWG"
             export HOME="$T/profile" PATH="/usr/bin:/bin:/usr/sbin:/sbin"
           fi
+          export PDF2DWG_TEST_HIDE_SYSTEM_TOOLS=1   # act as a clean PC: no installed Tesseract or DWG converter is used
           echo "python on PATH: $(command -v python || command -v python3 || echo none)"
           "$EXE" --engine "$T/도면 예시.pdf" --out-dir "$T/out 결과" --stem engine > "$T/engine.log" 2>&1 || rc=$?; echo "engine exit=${rc:-0}" | tee -a "$T/engine.log"
           test -s "$T/out 결과/engine.dxf"
@@ -70,6 +71,9 @@ jobs:
           cat "$T/gui.log"
           grep -q 'SELFTEST_RESULT {"ok":true' "$T/gui.log"
           test -s "$T/out 결과/도면 예시.dxf"
+          # no DWG converter: DXF only, and the window tells the user to install ODA File Converter
+          grep -q '"notes":\["dwg_missing"\]' "$T/gui.log"
+          grep 'SELFTEST_SHOWN' "$T/gui.log" | grep -q 'ODA File Converter'
           # the report must name the Tesseract inside the app (not one found on the machine)
           grep -E '"path": "[^"]*(_internal|Frameworks)[\\/]+tesseract[\\/]+tesseract(\.exe)?"' "$T/out 결과/engine.json"
           cp "$T"/*.log "$T/out 결과/engine.json" dist/
