@@ -33,7 +33,7 @@
 ### 1.1 판에서 좋아진 점 (같은 시험 도면 18개로 측정, 나빠진 항목 없음)
 
 - **벡터 PDF:** PDF의 레이어(또는 색)대로 레이어를 나누고, 원·호를 진짜 CIRCLE·ARC로, 이어진 선을 하나의 폴리라인으로 만듭니다. 선 굵기와 색도 옮깁니다.
-- **스캔 한글:** 한국어 글자 인식기를 PaddleOCR(PP-OCRv5 한국어, RapidOCR)로 바꾸고 Tesseract로 빈 곳을 채웁니다(프로그램판은 Tesseract가 깔린 컴퓨터에서만 함께 씁니다. 없으면 PaddleOCR만 쓰는데, 한글은 더 잘 읽지만 작은 치수 숫자 하나를 놓치는 경우가 있습니다 — BENCH.md). 실제 스캔 평면도에서 한글 방 이름 정답률이 4.8% → 28.6%, 맞게 읽은 치수 16 → 18개로 늘었습니다. 측정 방법과 전체 숫자는 BENCH.md에 있습니다.
+- **스캔 한글:** 한국어 글자 인식기를 PaddleOCR(PP-OCRv5 한국어, RapidOCR)로 바꾸고 Tesseract로 빈 곳을 채웁니다(프로그램판에는 고정 버전 Tesseract 5.5.6이 들어 있어 따로 설치할 것이 없습니다). 실제 스캔 평면도에서 한글 방 이름 정답률이 4.8% → 28.6%, 맞게 읽은 치수 16 → 18개로 늘었습니다. 측정 방법과 전체 숫자는 BENCH.md에 있습니다.
 
 아래부터는 명령줄 도구, AutoCAD 명령, 측정 기록 등 **더 알고 싶은 분을 위한 설명**입니다.
 
@@ -351,7 +351,7 @@ cd bench
 
 ### 라이선스
 
-MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없습니다. 선택 사항인 PyMuPDF(AGPL-3.0 또는 Artifex 상용 라이선스)는 `--setup --with-pymupdf`(Windows: `install.bat -WithPyMuPDF`)로 직접 켤 때만 설치되며, 그 경우 PyMuPDF의 라이선스 조건을 따릅니다. 사용하는 외부 소프트웨어와 그 라이선스는 `THIRD_PARTY.md`를 보세요. 이 저장소와 릴리스 zip에는 외부 바이너리·모델 파일이 들어 있지 않습니다. Tesseract 설치 파일은 GPL·LGPL 구성요소를 포함하므로 zip에 넣지 않고, `install.bat`이 공식 배포처에서 내려받아 SHA-256을 확인합니다.
+MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없습니다. 선택 사항인 PyMuPDF(AGPL-3.0 또는 Artifex 상용 라이선스)는 `--setup --with-pymupdf`(Windows: `install.bat -WithPyMuPDF`)로 직접 켤 때만 설치되며, 그 경우 PyMuPDF의 라이선스 조건을 따릅니다. 사용하는 외부 소프트웨어와 그 라이선스는 `THIRD_PARTY.md`를 보세요. 이 저장소와 릴리스 zip에는 외부 바이너리·모델 파일이 들어 있지 않습니다. Tesseract 설치 파일은 GPL·LGPL 구성요소를 포함하므로 zip에 넣지 않고, `install.bat`이 공식 배포처에서 내려받아 SHA-256을 확인합니다. 데스크톱 프로그램(PDF2DWG 앱) zip은 예외로, Tesseract와 그것이 쓰는 라이브러리만 골라 넣었습니다. 들어 있는 모든 파일과 라이선스는 `THIRD_PARTY_NOTICES.md`에 있습니다.
 
 ---
 
@@ -384,7 +384,7 @@ MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없�
 ### What improved in 1.1 (measured on the same 18 test drawings; no metric got worse)
 
 - **Vector PDFs:** layers from the PDF's layers (or colours), real CIRCLE/ARC entities from circular curves, joined polylines, line weights and colours.
-- **Korean text in scans:** PaddleOCR (PP-OCRv5 Korean, via RapidOCR) with Tesseract filling gaps (the app uses Tesseract only where it is installed; without it, PaddleOCR alone reads Korean better but can miss a small dimension figure — see BENCH.md). On the real scanned floor plan, exactly-read Korean room names rose from 4.8% to 28.6% and correctly read dimensions from 16 to 18. Method and all numbers: BENCH.md.
+- **Korean text in scans:** PaddleOCR (PP-OCRv5 Korean, via RapidOCR) with Tesseract filling gaps (the desktop app carries a pinned Tesseract 5.5.6, so there is nothing to install). On the real scanned floor plan, exactly-read Korean room names rose from 4.8% to 28.6% and correctly read dimensions from 16 to 18. Method and all numbers: BENCH.md.
 
 Everything below is for **advanced use**: the command-line tool, the AutoCAD command and the measurement records.
 
@@ -705,4 +705,4 @@ cd bench
 
 ### License
 
-MIT License (`LICENSE`). The default install contains no AGPL package. The optional PyMuPDF back end (AGPL-3.0 or Artifex commercial licence) is installed only when you turn it on with `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), and is then subject to its own licence. For the third-party software used and its licences, see `THIRD_PARTY.md`. Neither this repository nor the release zip contains third-party binaries or model files. The Tesseract installer includes GPL/LGPL components, so it is not put in the zip: `install.bat` downloads it from the official release and checks its SHA-256.
+MIT License (`LICENSE`). The default install contains no AGPL package. The optional PyMuPDF back end (AGPL-3.0 or Artifex commercial licence) is installed only when you turn it on with `--setup --with-pymupdf` (Windows: `install.bat -WithPyMuPDF`), and is then subject to its own licence. For the third-party software used and its licences, see `THIRD_PARTY.md`. Neither this repository nor the release zip contains third-party binaries or model files. The Tesseract installer includes GPL/LGPL components, so it is not put in the zip: `install.bat` downloads it from the official release and checks its SHA-256. The desktop app zips are the exception: they carry Tesseract and only the libraries it loads. Every file in them and its licence is listed in `THIRD_PARTY_NOTICES.md`.

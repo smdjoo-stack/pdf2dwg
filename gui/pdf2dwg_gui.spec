@@ -1,6 +1,6 @@
 # PyInstaller spec for the PDF -> DWG desktop app (Windows portable folder, macOS .app).
 # Build (from the repository root, in a Python 3.12-3.14 environment holding the GUI requirements):
-#   python gui/build_app.py            # fetches the three RapidOCR model files (sha256-checked), then runs this spec
+#   python gui/build_app.py            # fetches the RapidOCR models and Tesseract (sha256-checked), then runs this spec
 # The app converts in a child process: the same executable started with --engine runs scripts/pdf2dwg.py.
 import sys
 from pathlib import Path
@@ -14,6 +14,8 @@ datas = [(str(ROOT / 'gui' / 'ui' / 'index.html'), 'ui'),
          # the converter's own source: its report records the source's SHA-256 (environment facts)
          (str(ROOT / 'scripts' / 'pdf2dwg.py'), '.')]
 datas += [(str(p), 'rapidocr-models') for p in sorted(MODELS.glob('*.onnx'))]
+# Tesseract is NOT listed here: PyInstaller would relink its libraries to other packages' copies. build_app.py copies
+# build/tesseract/ (already relocated and signed by gui/tesseract_bundle.py) into the finished app instead.
 datas += collect_data_files('rapidocr')            # its YAML configs and dictionaries
 datas += collect_data_files('ezdxf')
 hidden = ['pdf2dwg', 'engine'] + collect_submodules('rapidocr') + collect_submodules('skimage.morphology')

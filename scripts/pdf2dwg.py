@@ -41,6 +41,10 @@ TESSDATA_DIR = CACHE_ROOT / 'tessdata'
 FROZEN = bool(getattr(sys, 'frozen', False))   # inside the packaged app (PyInstaller): every package is bundled
 RAPID_MODEL_DIR = (Path(os.environ['PDF2DWG_RAPID_MODELS']) if os.environ.get('PDF2DWG_RAPID_MODELS') else
                    Path(getattr(sys, '_MEIPASS', '.')) / 'rapidocr-models' if FROZEN else CACHE_ROOT / 'rapidocr-models')
+# The desktop app carries a pinned Tesseract with its kor/eng models (gui/tesseract_bundle.py); it is used first.
+TESS_BUNDLE = Path(getattr(sys, '_MEIPASS', '.')) / 'tesseract' if FROZEN else None
+if TESS_BUNDLE and (TESS_BUNDLE / 'tessdata').is_dir():
+    TESSDATA_DIR = TESS_BUNDLE / 'tessdata'
 SETUP_MARKER = CACHE_ROOT / '.runtime-v3-ready'
 OCR_MODELS = {
     'eng': '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2',
@@ -134,10 +138,14 @@ def program_dirs():
 
 
 def find_tesseract():
-    """PDF2DWG_TESSERACT, then the pinned copy install.ps1 puts under the cache folder (Windows), then PATH."""
+    """PDF2DWG_TESSERACT, then the copy inside the desktop app, then the pinned copy install.ps1 puts under the cache
+    folder (Windows), then PATH."""
     override = os.environ.get('PDF2DWG_TESSERACT')
     if override and Path(override).is_file():
         return override
+    bundled = TESS_BUNDLE / ('tesseract.exe' if os.name == 'nt' else 'tesseract') if TESS_BUNDLE else None
+    if bundled and bundled.is_file():
+        return str(bundled)
     pinned = CACHE_ROOT / 'tesseract' / ('tesseract.exe' if os.name == 'nt' else 'tesseract')
     if pinned.is_file():
         return str(pinned)

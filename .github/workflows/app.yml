@@ -5,7 +5,8 @@ name: desktop-app
 # PDF twice: once through the app's own engine entry (PDF2DWG --engine) and once through the window itself
 # (PDF2DWG_GUI_SELFTEST drives the same JavaScript functions as the buttons). Nothing is published: the zips are
 # kept only as workflow artifacts. ODA File Converter is not installed, so the app is expected to write DXF and
-# report that DWG needs a DWG converter.
+# report that DWG needs a DWG converter. The app carries its own pinned Tesseract (gui/tesseract_bundle.py; 7-Zip,
+# preinstalled on the Windows runner, unpacks the official installer) and THIRD_PARTY_NOTICES.md (gui/third_party.py).
 
 on:
   workflow_dispatch:
@@ -69,11 +70,15 @@ jobs:
           cat "$T/gui.log"
           grep -q 'SELFTEST_RESULT {"ok":true' "$T/gui.log"
           test -s "$T/out 결과/도면 예시.dxf"
-          cp "$T"/*.log dist/
+          # the report must name the Tesseract inside the app (not one found on the machine)
+          grep -E '"path": "[^"]*(_internal|Frameworks)[\\/]+tesseract[\\/]+tesseract(\.exe)?"' "$T/out 결과/engine.json"
+          cp "$T"/*.log "$T/out 결과/engine.json" dist/
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.zip }}
           path: |
             dist/${{ matrix.zip }}
             dist/*.log
+            dist/engine.json
             pip-freeze.txt
+            build/notices/THIRD_PARTY_NOTICES.md
