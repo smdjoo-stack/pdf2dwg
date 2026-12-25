@@ -6,9 +6,9 @@ This file lists every third-party component inside the PDF → DWG desktop app (
 
 ## LGPL components / LGPL 구성요소
 
-The LGPL libraries below are separate dynamic libraries (DLL / dylib) that the app loads at run time; none is linked statically into the app. You may replace any of them with your own build of the same release (same file name and interface): put your file in place of ours inside the app folder. macOS: the FFmpeg libraries are in `PDF2DWG.app/Contents/Frameworks/cv2/__dot__dylibs/`; after replacing a file, sign the app again on your Mac with `codesign --force --deep --sign - PDF2DWG.app`. Their complete source code is at the links in the tables, for the exact release named. The LGPL texts are in `licenses/native/` (FFmpeg: `ffmpeg-9.0.2-COPYING.LGPLv2.1.txt` and `ffmpeg-9.0.2-LICENSE.md`).
+The LGPL libraries below are separate dynamic libraries (DLL / dylib) that the app loads at run time; none is linked statically into the app. You may replace any of them with your own build of the same release (same file name and interface): put your file in place of ours inside the app folder. macOS: the FFmpeg libraries are in `PDF2DWG.app/Contents/Frameworks/cv2/__dot__dylibs/`; after replacing a file, sign the app again on your Mac with `codesign --force --deep --sign - PDF2DWG.app`. Their exact complete source code is attached to the same release as this app (the pdf2dwg GitHub release page you downloaded it from): ffmpeg-9.0.2.tar.xz (FFmpeg); geos-3.14.1.tar.bz2 (GEOS, in shapely); gcc-13.4.0.tar.xz (libquadmath, in scipy). The tables also link each upstream release. The LGPL texts are in `licenses/native/` (FFmpeg: `ffmpeg-9.0.2-COPYING.LGPLv2.1.txt` and `ffmpeg-9.0.2-LICENSE.md`).
 
-아래 LGPL 라이브러리는 앱이 실행 중에 불러오는 별도의 동적 라이브러리이며, 앱에 정적으로 합쳐 넣은 것은 없습니다. 같은 버전을 직접 빌드해 앱 폴더 안의 같은 이름 파일과 바꿔 쓸 수 있습니다(맥은 바꾼 뒤 위 codesign 명령으로 다시 서명). 전체 소스는 표의 링크(해당 버전)에서 받을 수 있고, 라이선스 전문은 `licenses/native/`에 있습니다.
+아래 LGPL 라이브러리는 앱이 실행 중에 불러오는 별도의 동적 라이브러리이며, 앱에 정적으로 합쳐 넣은 것은 없습니다. 같은 버전을 직접 빌드해 앱 폴더 안의 같은 이름 파일과 바꿔 쓸 수 있습니다(맥은 바꾼 뒤 위 codesign 명령으로 다시 서명). 해당 버전의 전체 소스 묶음은 이 앱을 내려받은 pdf2dwg GitHub 릴리스 페이지에 함께 올려 두었습니다(위 영어 문단의 파일 목록). 라이선스 전문은 `licenses/native/`에 있습니다.
 
 | File | Component | Licence | Source |
 | --- | --- | --- | --- |
@@ -164,6 +164,8 @@ Texts: GCC Runtime Library Exception 3.1 in `licenses/native/gcc-runtime-library
 ## Windows app (Windows x64)
 
 The Windows app regenerates this file from its own contents at build time (CI); the tables below are what the pinned Windows inputs contain.
+
+LGPL source archives attached to the release for the Windows app: ffmpeg-9.0.2.tar.xz (FFmpeg); opencv_3rdparty-11bef4e1575a7f3c1577e726c1d7845ea02bce45.tar.gz (build scripts of the FFmpeg plug-in DLL); geos-3.14.1.tar.bz2 (GEOS, in shapely); libiconv-1.19.1.tar.gz; gettext-1.0.tar.gz (libintl); libidn2-2.3.8.tar.gz; libunistring-1.5.tar.gz.
 
 Tesseract files (official installer tesseract-ocr-w64-setup-5.5.6.20261219.exe, versions from its sbom.spdx.json; built with llvm-mingw, mingw-w64 runtime parts ZPL-2.1):
 
