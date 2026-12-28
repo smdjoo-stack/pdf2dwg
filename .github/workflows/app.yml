@@ -10,6 +10,11 @@ name: desktop-app
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: 'Build and test only the Windows app (macOS is tested locally)'
+        type: boolean
+        default: false
   push:
     paths: ['gui/**', 'scripts/pdf2dwg.py', '.github/workflows/app.yml']
 
@@ -21,11 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            zip: PDF2DWG-windows-x64.zip
-          - os: macos-latest
-            zip: PDF2DWG-macos-arm64.zip
+        # a push builds both; a manual run with windows_only builds only Windows
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","zip":"PDF2DWG-windows-x64.zip"}]' || '[{"os":"windows-latest","zip":"PDF2DWG-windows-x64.zip"},{"os":"macos-latest","zip":"PDF2DWG-macos-arm64.zip"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
