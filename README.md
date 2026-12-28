@@ -15,7 +15,14 @@
    - Mac (Apple 칩, M1 이후): `PDF2DWG-macos-arm64.zip`
 2. 받은 zip을 풉니다(더블클릭). Python 같은 다른 프로그램은 필요 없습니다.
    - Windows: 풀린 `PDF2DWG` 폴더를 원하는 곳(예: 문서)에 두고 `PDF2DWG.exe`를 실행합니다. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다(서명하지 않은 프로그램이라 뜨는 창입니다).
-   - Mac: `PDF2DWG.app`을 '응용 프로그램' 폴더로 옮깁니다. 처음 한 번은 **오른쪽 클릭 → 열기**로 엽니다(서명하지 않은 앱이라 그렇게 해야 열립니다).
+   - Mac: `PDF2DWG.app`을 '응용 프로그램' 폴더로 옮깁니다. 이 앱은 Apple의 확인(공증)을 받지 않았으므로, 처음 한 번은 아래 순서로 열어야 합니다(macOS 15 Sequoia부터는 예전 방법인 Control-클릭(오른쪽 클릭) → 열기로는 열리지 않습니다).
+     1. `PDF2DWG.app`을 더블클릭합니다. macOS가 앱을 열지 못하게 막는 경고 창이 뜨면 그 창을 닫습니다.
+     2. Apple 메뉴 > **시스템 설정**을 선택한 다음, 사이드바에서 **개인정보 보호 및 보안**을 클릭합니다(아래로 스크롤해야 할 수 있습니다).
+     3. 아래로 스크롤하여 **보안**으로 이동한 다음, **그래도 열기**를 클릭합니다. 이 버튼은 앱을 열려고 한 뒤 약 1시간 동안만 보입니다.
+     4. 경고 창이 다시 나타나면 **열기**를 클릭합니다.
+     5. 로그인 암호(Mac을 켤 때 쓰는 암호)를 입력한 다음 **확인**을 클릭합니다. 다음부터는 그냥 더블클릭하면 열립니다.
+
+     근거: Apple 지원 [Mac에서 앱 안전하게 열기](https://support.apple.com/ko-kr/102445), [알 수 없는 개발자의 Mac 앱 열기](https://support.apple.com/ko-kr/guide/mac-help/mh40616/mac), [macOS Sequoia 변경 안내(영문)](https://developer.apple.com/news/?id=saqachfa).
 3. 창에 PDF나 도면 그림(PNG·JPG·TIFF)을 **끌어 놓거나**, 상자를 눌러 파일을 고릅니다.
 4. 큰 **DWG로 변환** 버튼을 누릅니다. 진행 막대가 끝나면 **결과 폴더 열기**를 누릅니다. 결과는 원본과 같은 폴더에 `원본이름.dwg`·`.dxf`로 저장되고, 같은 이름이 있으면 `(2)`를 붙여 덮어쓰지 않습니다.
 
@@ -366,7 +373,14 @@ MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없�
    - Mac with Apple silicon (M1 or later): `PDF2DWG-macos-arm64.zip`
 2. Unzip it. Nothing else (no Python) is needed.
    - Windows: put the `PDF2DWG` folder anywhere (e.g. Documents) and run `PDF2DWG.exe`. If "Windows protected your PC" appears, click **More info → Run anyway** (the program is not code-signed).
-   - Mac: move `PDF2DWG.app` to Applications. The first time, **right-click → Open** (the app is not signed).
+   - Mac: move `PDF2DWG.app` to Applications. The app is not notarized by Apple, so the first time you must open it this way (from macOS 15 Sequoia on, the old Control-click (right-click) → Open trick no longer works):
+     1. Double-click `PDF2DWG.app`. macOS blocks it and shows a warning; close the warning.
+     2. Choose Apple menu > **System Settings**, then click **Privacy & Security** in the sidebar (you may need to scroll down).
+     3. Scroll down to **Security** and click **Open Anyway**. The button is there for about an hour after you tried to open the app.
+     4. When the warning appears again, click **Open**.
+     5. Enter your login password (the one you use to log in to your Mac), then click **OK**. From then on a normal double-click opens it.
+
+     Sources: Apple Support [Safely open apps on your Mac](https://support.apple.com/en-us/102445), [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), Apple Developer News [Updates to runtime protection in macOS Sequoia](https://developer.apple.com/news/?id=saqachfa).
 3. **Drop** a PDF or a drawing image (PNG, JPG, TIFF) on the window, or click the box to choose a file.
 4. Click the big **Convert to DWG** button. When the bar finishes, click **Open result folder**. Results are saved next to the input as `name.dwg` and `.dxf`; an existing file is never overwritten (`(2)` is added).
 
