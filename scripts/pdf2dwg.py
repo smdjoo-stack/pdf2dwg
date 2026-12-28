@@ -1196,13 +1196,16 @@ def rapid_words(gray):
             tile=gray[y0:y0+size,x0:x0+size]
             if tile.size==0 or tile.min()>200:
                 continue
-            result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=True,use_rec=True)
+            result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=True,use_rec=True,text_score=0.)
             if getattr(result,'boxes',None) is None or getattr(result,'txts',None) is None:
                 continue
             for box,text,score in zip(result.boxes,result.txts,result.scores):
                 box=np.asarray(box,float)
                 bx0,by0=box.min(0); bx1,by1=box.max(0)
                 bw,bh=bx1-bx0,by1-by0
+                DETECTED.append((int(bx0)+x0,int(by0)+y0,int(bw)+1,int(bh)+1))
+                if score<.5:
+                    continue   # the detector saw text here, but the recogniser is unsure: no word (as before)
                 th,tw=tile.shape
                 # A box touching an inner tile edge is cut off there; the neighbouring tile, which overlaps by more
                 # than a text height, holds the whole word.
@@ -1231,38 +1234,17 @@ def rapid_words(gray):
 
 # Words that are real labels although they hold no digit and no Hangul (stairs, lifts, shafts, rooms).
 LATIN_LABELS = {'UP','DN','EV','PS','DS','AD','WC','PD','EPS','TPS','EL','FL','GL','CH','SL'}
-DETECTOR_VETO = .3   # lowest text probability (DB detector) inside a Tesseract fallback word's box that keeps it
-_DET=None
 OCR_STATS={}   # per page: words removed by the detector veto and the script filter
+DETECTED=[]    # per page: every box RapidOCR's text detector found (page pixels), whatever the recogniser read
 
 
-def text_probability(gray,tile=960,overlap=96):
-    """Per-pixel text probability from the DB text detector RapidOCR already ships (PP-OCRv6_det_small, Apache-2.0),
-    run on overlapping tiles. None when the model or onnxruntime is missing (the caller then skips its AI steps)."""
-    global _DET
-    model=RAPID_MODEL_DIR/'PP-OCRv6_det_small.onnx'
-    try:
-        if _DET is None:
-            import onnxruntime
-            _DET=onnxruntime.InferenceSession(str(model),providers=['CPUExecutionProvider'])
-    except Exception:
-        return None
-    name=_DET.get_inputs()[0].name
-    h,w=gray.shape
-    prob=np.zeros((h,w),np.float32)
-    mean,std=np.array([.485,.456,.406],np.float32),np.array([.229,.224,.225],np.float32)
-    for y0 in range(0,max(1,h-overlap),tile-overlap):
-        for x0 in range(0,max(1,w-overlap),tile-overlap):
-            crop=gray[y0:y0+tile,x0:x0+tile]
-            if crop.size==0 or crop.min()>200:
-                continue
-            ch,cw=crop.shape
-            pad=np.full(((ch+31)//32*32,(cw+31)//32*32),255,np.uint8)
-            pad[:ch,:cw]=crop
-            image=(cv2.cvtColor(pad,cv2.COLOR_GRAY2BGR).astype(np.float32)/255.-mean)/std
-            out=_DET.run(None,{name:image.transpose(2,0,1)[None]})[0][0,0][:ch,:cw]
-            np.maximum(prob[y0:y0+ch,x0:x0+cw],out,out=prob[y0:y0+ch,x0:x0+cw])
-    return prob
+def overlaps_detected(box):
+    """True when a word box touches any box the text detector found."""
+    if not DETECTED:
+        return True
+    x,y,w,h=box
+    d=np.asarray(DETECTED,float)
+    return bool(((d[:,0]<=x+w)&(d[:,0]+d[:,2]>=x)&(d[:,1]<=y+h)&(d[:,1]+d[:,3]>=y)).any())
 
 
 def junk_script(value):
@@ -1283,6 +1265,7 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
         OCR_STATS['script_dropped']=sum(junk_script(word.value) for word in words)
         return [word for word in words if not junk_script(word.value)]
     unique=[]
+    DETECTED.clear()
     for word in sorted(rapid_words(gray),key=lambda item:item.confidence,reverse=True):
         x,y,w,h=word.box
         if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
@@ -1297,12 +1280,10 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
             return not any(a-2<=cx<=a+c+2 and b-2<=cy<=b+d+2 or x<=a+c/2<=x+w and y<=b+d/2<=y+h
                            for a,b,c,d in (o.box for o in rapid))
         extra=[word for word in read_labels_tesseract(gray,job,lang,tessdata) if free(word.box)]
-        prob=text_probability(gray) if extra else None
-        if prob is not None:
-            # Tesseract reads digits and letters out of tile hatching; the detector, trained on text, sees none there.
-            keep=[word for word in extra if word.box[2]*word.box[3] and
-                  float(prob[max(0,word.box[1]):word.box[1]+word.box[3],
-                             max(0,word.box[0]):word.box[0]+word.box[2]].max())>=DETECTOR_VETO]
+        if DETECTED:
+            # Tesseract reads digits and letters out of tile hatching; the text detector RapidOCR ran on the same
+            # tiles found no text there. Words outside every detected box are dropped.
+            keep=[word for word in extra if overlaps_detected(word.box)]
             OCR_STATS['detector_vetoed']=len(extra)-len(keep)
             extra=keep
         else:
