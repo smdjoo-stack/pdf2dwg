@@ -39,14 +39,20 @@ jobs:
         shell: bash
         run: |
           set -e
-          python -m pip install --disable-pip-version-check proxy-tools==0.1.0
-          python -m pip install --disable-pip-version-check --only-binary=:all: -r gui/requirements.txt
-          python -m pip install --disable-pip-version-check --only-binary=:all: --no-deps rapidocr==3.10.1
-          python -m pip list --format=freeze > pip-freeze.txt
+          # a fresh venv, as in a local build: the runner's Python carries extra packages (argcomplete, ...) that
+          # gui/third_party.py would otherwise list as shipped packages without a licence row
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ "$RUNNER_OS" = Windows ]; then PY="$RUNNER_TEMP/venv/Scripts/python.exe"; else PY="$RUNNER_TEMP/venv/bin/python"; fi
+          echo "BUILD_PY=$PY" >> "$GITHUB_ENV"
+          "$PY" -m pip install --disable-pip-version-check proxy-tools==0.1.0
+          "$PY" -m pip install --disable-pip-version-check --only-binary=:all: -r gui/requirements.txt
+          "$PY" -m pip install --disable-pip-version-check --only-binary=:all: --no-deps rapidocr==3.10.1
+          "$PY" -m pip list --format=freeze > pip-freeze.txt
+          cat pip-freeze.txt
           ! grep -i '^opencv-python-headless' pip-freeze.txt
       - name: Build the app
         shell: bash
-        run: python gui/build_app.py
+        run: '"$BUILD_PY" gui/build_app.py'
       - name: Fresh-user test - unzip into a new folder, no Python on PATH, empty profile
         shell: bash
         run: |
