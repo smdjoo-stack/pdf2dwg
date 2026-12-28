@@ -1229,11 +1229,59 @@ def rapid_words(gray):
     return found
 
 
+# Words that are real labels although they hold no digit and no Hangul (stairs, lifts, shafts, rooms).
+LATIN_LABELS = {'UP','DN','EV','PS','DS','AD','WC','PD','EPS','TPS','EL','FL','GL','CH','SL'}
+DETECTOR_VETO = .3   # lowest text probability (DB detector) inside a Tesseract fallback word's box that keeps it
+_DET=None
+OCR_STATS={}   # per page: words removed by the detector veto and the script filter
+
+
+def text_probability(gray,tile=960,overlap=96):
+    """Per-pixel text probability from the DB text detector RapidOCR already ships (PP-OCRv6_det_small, Apache-2.0),
+    run on overlapping tiles. None when the model or onnxruntime is missing (the caller then skips its AI steps)."""
+    global _DET
+    model=RAPID_MODEL_DIR/'PP-OCRv6_det_small.onnx'
+    try:
+        if _DET is None:
+            import onnxruntime
+            _DET=onnxruntime.InferenceSession(str(model),providers=['CPUExecutionProvider'])
+    except Exception:
+        return None
+    name=_DET.get_inputs()[0].name
+    h,w=gray.shape
+    prob=np.zeros((h,w),np.float32)
+    mean,std=np.array([.485,.456,.406],np.float32),np.array([.229,.224,.225],np.float32)
+    for y0 in range(0,max(1,h-overlap),tile-overlap):
+        for x0 in range(0,max(1,w-overlap),tile-overlap):
+            crop=gray[y0:y0+tile,x0:x0+tile]
+            if crop.size==0 or crop.min()>200:
+                continue
+            ch,cw=crop.shape
+            pad=np.full(((ch+31)//32*32,(cw+31)//32*32),255,np.uint8)
+            pad[:ch,:cw]=crop
+            image=(cv2.cvtColor(pad,cv2.COLOR_GRAY2BGR).astype(np.float32)/255.-mean)/std
+            out=_DET.run(None,{name:image.transpose(2,0,1)[None]})[0][0,0][:ch,:cw]
+            np.maximum(prob[y0:y0+ch,x0:x0+cw],out,out=prob[y0:y0+ch,x0:x0+cw])
+    return prob
+
+
+def junk_script(value):
+    """OCR read from hatching or line work: no digit, no Hangul, not a known label, and either shorter than four
+    letters or not written in capitals (English drawing labels are written in capitals: STUDIO, OFFICE)."""
+    if re.search('[0-9가-힣]',value) or value.upper() in LATIN_LABELS:
+        return False
+    letters=re.sub('[^A-Za-z]','',value)
+    return len(letters)<4 or letters!=letters.upper()
+
+
 def read_labels(gray,job,lang,tessdata,engine='tesseract'):
     """engine: 'tesseract', 'rapid', or 'both' (RapidOCR first; Tesseract words are added only where RapidOCR found
     nothing, because the detector misses some small figures that Tesseract reads)."""
+    OCR_STATS.clear()
     if engine=='tesseract':
-        return read_labels_tesseract(gray,job,lang,tessdata)
+        words=read_labels_tesseract(gray,job,lang,tessdata)
+        OCR_STATS['script_dropped']=sum(junk_script(word.value) for word in words)
+        return [word for word in words if not junk_script(word.value)]
     unique=[]
     for word in sorted(rapid_words(gray),key=lambda item:item.confidence,reverse=True):
         x,y,w,h=word.box
@@ -1248,7 +1296,21 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
             cx,cy=x+w/2,y+h/2
             return not any(a-2<=cx<=a+c+2 and b-2<=cy<=b+d+2 or x<=a+c/2<=x+w and y<=b+d/2<=y+h
                            for a,b,c,d in (o.box for o in rapid))
-        unique+=[word for word in read_labels_tesseract(gray,job,lang,tessdata) if free(word.box)]
+        extra=[word for word in read_labels_tesseract(gray,job,lang,tessdata) if free(word.box)]
+        prob=text_probability(gray) if extra else None
+        if prob is not None:
+            # Tesseract reads digits and letters out of tile hatching; the detector, trained on text, sees none there.
+            keep=[word for word in extra if word.box[2]*word.box[3] and
+                  float(prob[max(0,word.box[1]):word.box[1]+word.box[3],
+                             max(0,word.box[0]):word.box[0]+word.box[2]].max())>=DETECTOR_VETO]
+            OCR_STATS['detector_vetoed']=len(extra)-len(keep)
+            extra=keep
+        else:
+            OCR_STATS['detector_vetoed']=None
+        unique+=extra
+    before=len(unique)
+    unique=[word for word in unique if not junk_script(word.value)]
+    OCR_STATS['script_dropped']=before-len(unique)
     return unique
 
 
@@ -1553,7 +1615,7 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
                      (x_offset+(x+w/2)*sx,(heights-y-h/2)*sy),align=TextEntityAlignment.MIDDLE_CENTER)
     return gray.shape[1]*sx,{'deskew_degrees':angle,'mm_per_pixel_xy':[sx,sy],'scale_source':mode,
                            'scale_observations_x':x_samples,'scale_observations_y':y_samples,
-                           'ocr_words':len(words),'ocr_engine':None if args.no_ocr else args.ocr_engine_resolved,'emitted_text':len(kept),'possible_wall_edges':len(paired),
+                           'ocr_words':len(words),'ocr_filtered':dict(OCR_STATS),'ocr_engine':None if args.no_ocr else args.ocr_engine_resolved,'emitted_text':len(kept),'possible_wall_edges':len(paired),
                            'processing_dpi':dpi,'scale_verified':mode!='nominal paper scale; model scale unverified'}
 
 
