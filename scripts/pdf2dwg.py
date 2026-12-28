@@ -1321,7 +1321,8 @@ def reread_detected(gray,words):
     found=[]
     taken=[word.box for word in words]
     for x,y,w,h in DETECTED:
-        if w<4 or h<4 or any(a<=x+w and a+c>=x and b<=y+h and b+d>=y for a,b,c,d in taken):
+        m=min(w,h)   # one text height: a box this close to a word is usually a piece of that word or its line
+        if w<4 or h<4 or any(a-m<=x+w and a+c+m>=x and b-m<=y+h and b+d+m>=y for a,b,c,d in taken):
             continue
         pad=max(3,min(w,h)//4)
         crop=gray[max(0,y-pad):y+h+pad,max(0,x-pad):x+w+pad]
@@ -1338,8 +1339,12 @@ def reread_detected(gray,words):
                 best=(float(read.scores[0]),str(read.txts[0]),vertical)
         value=clean_label(best[1])
         if best[0]>=.5 and value and not junk_script(value):
-            found.append(Word(value,ink_box(gray,x,y,w,h),best[0]*100,best[2]))
-            taken.append((x,y,w,h))
+            box=ink_box(gray,x,y,w,h)
+            bx,by,bw,bh=box
+            if any(a-m<=bx+bw and a+c+m>=bx and b-m<=by+bh and b+d+m>=by for a,b,c,d in taken):
+                continue
+            found.append(Word(value,box,best[0]*100,best[2]))
+            taken.append(box)
     OCR_STATS['reread_found']=len(found)
     return found
 
@@ -1360,7 +1365,6 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
                abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
             continue
         unique.append(word)
-    unique+=reread_detected(gray,unique)
     if engine=='both':
         rapid=list(unique)
         def free(box):
@@ -1378,6 +1382,9 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
         else:
             OCR_STATS['detector_vetoed']=None
         unique+=extra
+    # last: text the detector found that neither engine read (run after the Tesseract fallback, so a re-read piece
+    # never blocks a whole word Tesseract reads there)
+    unique+=reread_detected(gray,unique)
     before=len(unique)
     unique=[word for word in unique if not junk_script(word.value)]
     OCR_STATS['script_dropped']=before-len(unique)
