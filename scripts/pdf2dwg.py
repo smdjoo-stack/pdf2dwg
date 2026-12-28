@@ -1293,6 +1293,57 @@ def junk_script(value):
     return len(letters)<4 or letters!=letters.upper()
 
 
+# Room names for one-syllable OCR corrections: headwords of the Standard Korean Language Dictionary (국립국어원
+# 표준국어대사전) and terms of the Building Act Enforcement Decree (건축법 시행령 제2조 제14호, 제46조). General
+# vocabulary only; sources and definitions are listed in docs/ROOM_NAMES.md.
+ROOM_NAMES = ('안방','주방','부엌','현관','욕실','화장실','다용도실','세탁실','식당','침실','거실','발코니','창고','서재',
+              '보일러실','다락','베란다','계단실','복도','로비','주차장','대피공간')
+
+
+def room_name(value):
+    """A Hangul word one syllable away from exactly one room name of the same length becomes that name
+    (연관 -> 현관); a trailing room number is kept (방-1, 침실2)."""
+    m=re.fullmatch(r'([가-힣](?:[-–]?[가-힣]){1,4})([-–]?[0-9]{1,2})?',value)
+    if not m:
+        return value
+    stem=re.sub('[-–]','',m.group(1))
+    if stem in ROOM_NAMES:
+        return value
+    near=[name for name in ROOM_NAMES if len(name)==len(stem) and sum(a!=b for a,b in zip(name,stem))==1]
+    return near[0]+(m.group(2) or '') if len(near)==1 else value
+
+
+def reread_detected(gray,words):
+    """Text the detector found but no word covers (the recogniser was unsure, or the text is vertical): read the box
+    again on a padded crop, enlarged when small, horizontally and turned 90 degrees both ways; keep the best reading
+    when it scores 0.5 or more."""
+    engine=rapid_engine()
+    found=[]
+    taken=[word.box for word in words]
+    for x,y,w,h in DETECTED:
+        if w<4 or h<4 or any(a<=x+w and a+c>=x and b<=y+h and b+d>=y for a,b,c,d in taken):
+            continue
+        pad=max(3,min(w,h)//4)
+        crop=gray[max(0,y-pad):y+h+pad,max(0,x-pad):x+w+pad]
+        if crop.size==0 or crop.min()>200:
+            continue
+        zoom=2. if min(crop.shape)<32 else 1.
+        if zoom>1:
+            crop=cv2.resize(crop,None,fx=zoom,fy=zoom,interpolation=cv2.INTER_CUBIC)
+        best=(0.,'',False)
+        for code,vertical in ((None,False),(cv2.ROTATE_90_CLOCKWISE,True),(cv2.ROTATE_90_COUNTERCLOCKWISE,True)):
+            image=crop if code is None else cv2.rotate(crop,code)
+            read=engine(cv2.cvtColor(image,cv2.COLOR_GRAY2BGR),use_det=False,use_cls=False,use_rec=True)
+            if read.txts and read.scores[0]>best[0]:
+                best=(float(read.scores[0]),str(read.txts[0]),vertical)
+        value=clean_label(best[1])
+        if best[0]>=.5 and value and not junk_script(value):
+            found.append(Word(value,ink_box(gray,x,y,w,h),best[0]*100,best[2]))
+            taken.append((x,y,w,h))
+    OCR_STATS['reread_found']=len(found)
+    return found
+
+
 def read_labels(gray,job,lang,tessdata,engine='tesseract'):
     """engine: 'tesseract', 'rapid', or 'both' (RapidOCR first; Tesseract words are added only where RapidOCR found
     nothing, because the detector misses some small figures that Tesseract reads)."""
@@ -1309,6 +1360,7 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
                abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
             continue
         unique.append(word)
+    unique+=reread_detected(gray,unique)
     if engine=='both':
         rapid=list(unique)
         def free(box):
@@ -1329,7 +1381,9 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
     before=len(unique)
     unique=[word for word in unique if not junk_script(word.value)]
     OCR_STATS['script_dropped']=before-len(unique)
-    return unique
+    snapped=[Word(room_name(word.value),word.box,word.confidence,word.vertical) for word in unique]
+    OCR_STATS['room_names_corrected']=sum(a.value!=b.value for a,b in zip(unique,snapped))
+    return snapped
 
 
 def read_labels_tesseract(gray,job,lang,tessdata):
