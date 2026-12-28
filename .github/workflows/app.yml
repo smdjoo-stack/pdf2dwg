@@ -76,6 +76,20 @@ jobs:
           grep 'SELFTEST_SHOWN' "$T/gui.log" | grep -q 'ODA File Converter'
           # the report must name the Tesseract inside the app (not one found on the machine)
           grep -E '"path": "[^"]*(_internal|Frameworks)[\\/]+tesseract[\\/]+tesseract(\.exe)?"' "$T/out 결과/engine.json"
+          # the text detector's veto of OCR fallback words must be on: a missing count means it is silently off
+          grep -E '"detector_vetoed": [0-9]+' "$T/out 결과/engine.json"
+          # normal mode: the same app without the clean-PC switch (engine entry and window again)
+          unset PDF2DWG_TEST_HIDE_SYSTEM_TOOLS; mkdir -p "$T/out normal"
+          "$EXE" --engine "$T/도면 예시.pdf" --out-dir "$T/out normal" --stem engine > "$T/engine-normal.log" 2>&1 || nrc=$?; echo "engine normal exit=${nrc:-0}" | tee -a "$T/engine-normal.log"
+          test "${nrc:-0}" = 0 && test -s "$T/out normal/engine.dxf"
+          grep -E '"detector_vetoed": [0-9]+' "$T/out normal/engine.json"
+          PDF2DWG_GUI_SELFTEST="$T/도면 예시.pdf|$T/out normal|0" "$EXE" > "$T/gui-normal.log" 2>&1 &
+          pid=$!; for i in $(seq 1 240); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          cat "$T/gui-normal.log"
+          grep -q 'SELFTEST_RESULT {"ok":true' "$T/gui-normal.log"
+          test -s "$T/out normal/도면 예시.dxf"
+          cp "$T/out normal/engine.json" dist/engine-normal.json
           cp "$T"/*.log "$T/out 결과/engine.json" dist/
       - uses: actions/upload-artifact@v4
         with:
@@ -84,5 +98,6 @@ jobs:
             dist/${{ matrix.zip }}
             dist/*.log
             dist/engine.json
+            dist/engine-normal.json
             pip-freeze.txt
             build/notices/THIRD_PARTY_NOTICES.md
