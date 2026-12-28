@@ -1212,9 +1212,8 @@ def rapid_words(gray):
                 box=np.asarray(box,float)
                 bx0,by0=box.min(0); bx1,by1=box.max(0)
                 bw,bh=bx1-bx0,by1-by0
-                DETECTED.append((int(bx0)+x0,int(by0)+y0,int(bw)+1,int(bh)+1))
                 if score<.5:
-                    continue   # the detector saw text here, but the recogniser is unsure: no word (as before)
+                    continue   # the recogniser is unsure: no word (as before; text_score 0 keeps the box for the map tap)
                 th,tw=tile.shape
                 # A box touching an inner tile edge is cut off there; the neighbouring tile, which overlaps by more
                 # than a text height, holds the whole word.
@@ -1244,7 +1243,6 @@ def rapid_words(gray):
 # Words that are real labels although they hold no digit and no Hangul (stairs, lifts, shafts, rooms).
 LATIN_LABELS = {'UP','DN','EV','PS','DS','AD','WC','PD','EPS','TPS','EL','FL','GL','CH','SL'}
 OCR_STATS={}   # per page: words removed by the detector veto and the script filter
-DETECTED=[]    # per page: every box RapidOCR's text detector found (page pixels), whatever the recogniser read
 TEXT_MAP=[None]   # per page: the detector's text probability map (page pixels), taken from RapidOCR's own pass
 DETECTOR_VETO=.3  # a Tesseract fallback word is kept when the text probability somewhere in its box reaches this
 
@@ -1302,7 +1300,8 @@ ROOM_NAMES = ('안방','주방','부엌','현관','욕실','화장실','다용�
 
 def room_name(value):
     """A Hangul word one syllable away from exactly one room name of the same length becomes that name
-    (연관 -> 현관); a trailing room number is kept (방-1, 침실2)."""
+    (연관 -> 현관); a trailing room number is kept (방-1, 침실2). Only a whole text item that is one short word is
+    corrected: anything with a space or other characters stays as read (see standalone_words for Tesseract words)."""
     m=re.fullmatch(r'([가-힣](?:[-–]?[가-힣]){1,4})([-–]?[0-9]{1,2})?',value)
     if not m:
         return value
@@ -1313,40 +1312,27 @@ def room_name(value):
     return near[0]+(m.group(2) or '') if len(near)==1 else value
 
 
-def reread_detected(gray,words):
-    """Text the detector found but no word covers (the recogniser was unsure, or the text is vertical): read the box
-    again on a padded crop, enlarged when small, horizontally and turned 90 degrees both ways; keep the best reading
-    when it scores 0.5 or more."""
-    engine=rapid_engine()
-    found=[]
-    taken=[word.box for word in words]
-    for x,y,w,h in DETECTED:
-        m=min(w,h)   # one text height: a box this close to a word is usually a piece of that word or its line
-        if w<4 or h<4 or any(a-m<=x+w and a+c+m>=x and b-m<=y+h and b+d+m>=y for a,b,c,d in taken):
-            continue
-        pad=max(3,min(w,h)//4)
-        crop=gray[max(0,y-pad):y+h+pad,max(0,x-pad):x+w+pad]
-        if crop.size==0 or crop.min()>200:
-            continue
-        zoom=2. if min(crop.shape)<32 else 1.
-        if zoom>1:
-            crop=cv2.resize(crop,None,fx=zoom,fy=zoom,interpolation=cv2.INTER_CUBIC)
-        best=(0.,'',False)
-        for code,vertical in ((None,False),(cv2.ROTATE_90_CLOCKWISE,True),(cv2.ROTATE_90_COUNTERCLOCKWISE,True)):
-            image=crop if code is None else cv2.rotate(crop,code)
-            read=engine(cv2.cvtColor(image,cv2.COLOR_GRAY2BGR),use_det=False,use_cls=False,use_rec=True)
-            if read.txts and read.scores[0]>best[0]:
-                best=(float(read.scores[0]),str(read.txts[0]),vertical)
-        value=clean_label(best[1])
-        if best[0]>=.5 and value and not junk_script(value):
-            box=ink_box(gray,x,y,w,h)
-            bx,by,bw,bh=box
-            if any(a-m<=bx+bw and a+c+m>=bx and b-m<=by+bh and b+d+m>=by for a,b,c,d in taken):
+def standalone_words(words):
+    """Indexes of words with no other word on the same text line within one text height (Tesseract returns single
+    words, so '현장' out of '현장 확인 후 시공' has neighbours and is not a standalone room name)."""
+    alone=set()
+    for i,word in enumerate(words):
+        x,y,w,h=word.box
+        m=min(w,h) if word.vertical else h
+        near=False
+        for j,other in enumerate(words):
+            if i==j or other.vertical!=word.vertical:
                 continue
-            found.append(Word(value,box,best[0]*100,best[2]))
-            taken.append(box)
-    OCR_STATS['reread_found']=len(found)
-    return found
+            a,b,c,d=other.box
+            if word.vertical:
+                same=min(x+w,a+c)-max(x,a)>0 and b-m<=y+h and b+d+m>=y
+            else:
+                same=min(y+h,b+d)-max(y,b)>0 and a-m<=x+w and a+c+m>=x
+            if same:
+                near=True; break
+        if not near:
+            alone.add(i)
+    return alone
 
 
 def read_labels(gray,job,lang,tessdata,engine='tesseract'):
@@ -1358,7 +1344,6 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
         OCR_STATS['script_dropped']=sum(junk_script(word.value) for word in words)
         return [word for word in words if not junk_script(word.value)]
     unique=[]
-    DETECTED.clear()
     for word in sorted(rapid_words(gray),key=lambda item:item.confidence,reverse=True):
         x,y,w,h=word.box
         if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
@@ -1382,13 +1367,12 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
         else:
             OCR_STATS['detector_vetoed']=None
         unique+=extra
-    # last: text the detector found that neither engine read (run after the Tesseract fallback, so a re-read piece
-    # never blocks a whole word Tesseract reads there)
-    unique+=reread_detected(gray,unique)
     before=len(unique)
     unique=[word for word in unique if not junk_script(word.value)]
     OCR_STATS['script_dropped']=before-len(unique)
-    snapped=[Word(room_name(word.value),word.box,word.confidence,word.vertical) for word in unique]
+    alone=standalone_words(unique)
+    snapped=[Word(room_name(word.value) if i in alone else word.value,word.box,word.confidence,word.vertical)
+             for i,word in enumerate(unique)]
     OCR_STATS['room_names_corrected']=sum(a.value!=b.value for a,b in zip(unique,snapped))
     return snapped
 
