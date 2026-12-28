@@ -1187,6 +1187,8 @@ def rapid_words(gray):
     """Words from RapidOCR on overlapping tiles at full resolution; tall boxes are re-read turned 90 degrees."""
     engine=rapid_engine()
     h,w=gray.shape
+    tap=detector_tap(engine)
+    TEXT_MAP[0]=np.zeros((h,w),np.float32) if tap is not None else None
     size,overlap=1800,240
     found=[]
     ys=list(range(0,max(1,h-overlap),size-overlap)) or [0]
@@ -1197,6 +1199,13 @@ def rapid_words(gray):
             if tile.size==0 or tile.min()>200:
                 continue
             result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=True,use_rec=True,text_score=0.)
+            if tap is not None:
+                pred=np.asarray(tap.last[0] if isinstance(tap.last,(list,tuple)) else tap.last)
+                if pred.ndim==4:
+                    th,tw=tile.shape
+                    part=cv2.resize(pred[0,0].astype(np.float32),(tw,th),interpolation=cv2.INTER_LINEAR)
+                    np.maximum(TEXT_MAP[0][y0:y0+th,x0:x0+tw],part,out=TEXT_MAP[0][y0:y0+th,x0:x0+tw])
+                tap.last=None
             if getattr(result,'boxes',None) is None or getattr(result,'txts',None) is None:
                 continue
             for box,text,score in zip(result.boxes,result.txts,result.scores):
@@ -1236,15 +1245,43 @@ def rapid_words(gray):
 LATIN_LABELS = {'UP','DN','EV','PS','DS','AD','WC','PD','EPS','TPS','EL','FL','GL','CH','SL'}
 OCR_STATS={}   # per page: words removed by the detector veto and the script filter
 DETECTED=[]    # per page: every box RapidOCR's text detector found (page pixels), whatever the recogniser read
+TEXT_MAP=[None]   # per page: the detector's text probability map (page pixels), taken from RapidOCR's own pass
+DETECTOR_VETO=.3  # a Tesseract fallback word is kept when the text probability somewhere in its box reaches this
 
 
-def overlaps_detected(box):
-    """True when a word box touches any box the text detector found."""
-    if not DETECTED:
-        return True
+class _MapTap:
+    """Wraps the onnxruntime session of RapidOCR's text detector and keeps its last output (the probability map), so
+    the map RapidOCR computes anyway is reused instead of running the detector a second time."""
+    def __init__(self,inner):
+        self.inner,self.last=inner,None
+
+    def __call__(self,*args,**kwargs):
+        self.last=self.inner(*args,**kwargs)
+        return self.last
+
+    def __getattr__(self,name):
+        return getattr(self.inner,name)
+
+
+def detector_tap(engine):
+    """The tap on RapidOCR's detector (rapidocr 3.10.1 internals); None when they are not as expected."""
+    try:
+        det=engine._load_det_model()
+        if not isinstance(det.session,_MapTap):
+            det.session=_MapTap(det.session)
+        return det.session
+    except Exception:
+        return None
+
+
+def text_likely(box):
+    """True when the detector's probability map reaches DETECTOR_VETO somewhere inside the box."""
+    prob=TEXT_MAP[0]
     x,y,w,h=box
-    d=np.asarray(DETECTED,float)
-    return bool(((d[:,0]<=x+w)&(d[:,0]+d[:,2]>=x)&(d[:,1]<=y+h)&(d[:,1]+d[:,3]>=y)).any())
+    if prob is None or w<=0 or h<=0:
+        return True
+    part=prob[max(0,y):y+h,max(0,x):x+w]
+    return bool(part.size) and float(part.max())>=DETECTOR_VETO
 
 
 def junk_script(value):
@@ -1280,10 +1317,10 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
             return not any(a-2<=cx<=a+c+2 and b-2<=cy<=b+d+2 or x<=a+c/2<=x+w and y<=b+d/2<=y+h
                            for a,b,c,d in (o.box for o in rapid))
         extra=[word for word in read_labels_tesseract(gray,job,lang,tessdata) if free(word.box)]
-        if DETECTED:
+        if TEXT_MAP[0] is not None:
             # Tesseract reads digits and letters out of tile hatching; the text detector RapidOCR ran on the same
-            # tiles found no text there. Words outside every detected box are dropped.
-            keep=[word for word in extra if overlaps_detected(word.box)]
+            # tiles sees no text there. Words where its probability map stays below DETECTOR_VETO are dropped.
+            keep=[word for word in extra if text_likely(word.box)]
             OCR_STATS['detector_vetoed']=len(extra)-len(keep)
             extra=keep
         else:
