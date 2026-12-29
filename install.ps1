@@ -121,6 +121,10 @@ Write-Host "[OK] Python $version : $($python -join ' ')"
 
 New-Item -ItemType Directory -Force -Path $app | Out-Null
 Copy-Item -Force (Join-Path $here 'scripts\pdf2dwg.py') (Join-Path $app 'pdf2dwg.py')
+# Learning from use: its module next to the converter and the bundled guard set (learn\guard_set.json) beside it.
+Copy-Item -Force (Join-Path $here 'scripts\learn.py') (Join-Path $app 'learn.py')
+New-Item -ItemType Directory -Force -Path (Join-Path $app 'learn') | Out-Null
+Copy-Item -Force (Join-Path $here 'learn\guard_set.json') (Join-Path $app 'learn\guard_set.json')
 Copy-Item -Force (Join-Path $here 'pdf2dwg.bat') (Join-Path $app 'pdf2dwg.bat')
 Copy-Item -Force (Join-Path $here 'autocad\pdf2dwg.lsp') (Join-Path $app 'pdf2dwg.lsp')
 Write-Host "[OK] Converter copied to $app"

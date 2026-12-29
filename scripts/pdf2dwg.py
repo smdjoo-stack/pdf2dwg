@@ -1940,8 +1940,16 @@ def main():
     auto_template=(not args.template and not args.no_auto_template and bool(engines) and engines[0][0]=='autocad')
     learn_dir=args.learn_store or (Path(os.environ[LEARN_ENV]) if os.environ.get(LEARN_ENV) else None)
     LEARN[0]=None
+    learn=None
     if learn_dir:
-        learn=learn_module()
+        try:
+            learn=learn_module()
+        except ImportError as exc:
+            # an install that copied only this file (older AutoCAD command set-ups): convert without learning
+            warning=f'learning is off: its module learn.py is not installed next to pdf2dwg.py ({exc})'
+            print(f'pdf2dwg: warning: {warning}', file=sys.stderr)
+            report['warnings'].append(warning)
+    if learn is not None:
         store,warning=learn.Store.open(learn_dir.expanduser().resolve())
         if warning:
             print(f'pdf2dwg: warning: {warning}', file=sys.stderr)
@@ -2110,7 +2118,13 @@ def learn_main(argv):
     folder=args.learn_store or (Path(os.environ[LEARN_ENV]) if os.environ.get(LEARN_ENV) else None)
     if not folder:
         parser.error(f'a learning store is needed: --learn-store DIR or {LEARN_ENV}')
-    learn=learn_module()
+    try:
+        learn=learn_module()
+    except ImportError as exc:
+        reason=f'learning module learn.py is not installed next to pdf2dwg.py ({exc})'
+        print(json.dumps({'verdict':'failed','code':'failed','reason_code':'learning_not_installed','reason':reason,
+                          'rules_added':0,'rules_total':0},ensure_ascii=False))
+        return 1
     store,warning=learn.Store.open(folder.expanduser().resolve())
     if args.learn_reset:
         store=store or learn.Store(folder.expanduser().resolve())

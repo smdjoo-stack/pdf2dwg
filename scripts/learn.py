@@ -180,7 +180,8 @@ def default_store_dir():
 
 def guard_set_path():
     here = Path(__file__).resolve().parent
-    for base in (Path(getattr(sys, '_MEIPASS', here)) / 'learn', here.parent / 'learn'):
+    # app bundle, source checkout (scripts/ + learn/), Windows install (app/learn.py + app/learn/guard_set.json)
+    for base in (Path(getattr(sys, '_MEIPASS', here)) / 'learn', here.parent / 'learn', here / 'learn'):
         if (base / GUARD_FILE).is_file():
             return base / GUARD_FILE
     return here.parent / 'learn' / GUARD_FILE

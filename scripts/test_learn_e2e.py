@@ -121,6 +121,34 @@ class E2E(unittest.TestCase):
         self.assertEqual(L.dxf_signature(dxf2), L.dxf_signature(off_dxf))
         self.assertEqual(L.dxf_signature(dxf), L.dxf_signature(off_dxf))
 
+    def test_converter_without_its_learning_module(self):
+        # an install that copied only pdf2dwg.py (install.ps1 before learn-1229): convert without learning, warn
+        import shutil
+        _, png, _ = drawing('B', 8202)
+        alone = WORK / '변환기만'
+        alone.mkdir(exist_ok=True)
+        shutil.copy2(ENGINE, alone / 'pdf2dwg.py')
+        off_dxf, _, _ = convert(png, WORK / '모듈 없음 끔')
+        out = WORK / '모듈 없음'
+        done = subprocess.run([sys.executable, '-X', 'utf8', '-I', str(alone / 'pdf2dwg.py'), str(png), '--out-dir', str(out),
+                               '--stem', png.stem, '--dwg-engine', 'none', '--paper-scale', '50', '--learn-store',
+                               str(WORK / '모듈 없음 저장소')], capture_output=True)
+        stderr = done.stderr.decode('utf-8', 'replace')
+        self.assertEqual(done.returncode, 0, stderr[-800:])
+        self.assertIn('learning is off', stderr)
+        report = json.loads((out / f'{png.stem}.json').read_text(encoding='utf-8'))
+        self.assertIn('learning is off', ' '.join(report['warnings']))
+        self.assertNotIn('learning', report['pages'][0])
+        self.assertEqual(L.dxf_signature(out / f'{png.stem}.dxf'), L.dxf_signature(off_dxf))
+        self.assertFalse((WORK / '모듈 없음 저장소').exists())
+        done = subprocess.run([sys.executable, '-X', 'utf8', '-I', str(alone / 'pdf2dwg.py'), '--teach',
+                               str(out / f'{png.stem}.dxf'), '--learn-store', str(WORK / '모듈 없음 저장소')],
+                              capture_output=True)
+        self.assertEqual(done.returncode, 1)
+        result = json.loads(done.stdout.decode('utf-8').strip().splitlines()[-1])
+        self.assertEqual((result['code'], result['reason_code']), ('failed', 'learning_not_installed'))
+        self.assertFalse(list(alone.glob('__pycache__')))
+
     def test_teach_unmatched_and_dwg_message(self):
         import ezdxf
         store = WORK / '낯선 도면 저장소'
