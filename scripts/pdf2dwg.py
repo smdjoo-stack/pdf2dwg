@@ -657,6 +657,7 @@ class PageData:
     image_ppi: tuple = None    # (x, y) resolution of the embedded images, area-weighted; None without images
     path_styles: list = None   # per path: {'ocg': PDF layer name or None, 'rgb': (r,g,b) or None, 'width_pt': float}
     span_layers: list = None   # per span: PDF layer (optional content group) name or None
+    span_boxes: list = None    # per span: (x0, y0, x1, y1) display points; only when the source was asked for them
 
 
 def weighted_ppi(samples):
@@ -729,6 +730,8 @@ class MuPdfSource:
 
 
 class PdfiumSource:
+    want_boxes = False    # the self-check (learning) sets this to get the bounds of every text span
+
     def __init__(self, path):
         import pypdfium2
         import pypdfium2.raw
@@ -779,7 +782,7 @@ class PdfiumSource:
             return (fs.a, fs.b, fs.c, fs.d, fs.e, fs.f)
         textpage = page.get_textpage()
         paths, spans, image_area, samples = [], [], 0., []
-        path_styles, span_layers = [], []
+        path_styles, span_layers, span_boxes = [], [], []
         wchar = ctypes.POINTER(ctypes.c_ushort)
         def utf16(fn, *args):
             length, buffer = ctypes.c_ulong(), ctypes.create_string_buffer(512)
@@ -831,6 +834,11 @@ class PdfiumSource:
                     scale = math.sqrt(abs(m[0]*m[3]-m[1]*m[2]))
                     spans.append((value, size.value*scale, display(m[4], m[5]),
                                   math.degrees(math.atan2(m[1], m[0]))-rotation))
+                    if self.want_boxes:
+                        bl, bb, br, bt = (ctypes.c_float() for _ in range(4))
+                        raw.FPDFPageObj_GetBounds(obj, bl, bb, br, bt)
+                        xs, ys = zip(display(bl.value, bb.value), display(br.value, bt.value))
+                        span_boxes.append((min(xs), min(ys), max(xs), max(ys)))
                 elif kind == raw.FPDF_PAGEOBJ_IMAGE:
                     corners = [display(*apply(m, u, v)) for u, v in ((0,0),(1,0),(1,1),(0,1))]
                     xs = [min(max(c[0],0),width) for c in corners]
@@ -878,7 +886,7 @@ class PdfiumSource:
             bitmap = page.render(scale=dpi/72, grayscale=True)
             return np.ascontiguousarray(bitmap.to_numpy())
         return PageData(height, width, paths, spans, image_area/max(width*height, 1), has_text, render,
-                        weighted_ppi(samples), path_styles, span_layers)
+                        weighted_ppi(samples), path_styles, span_layers, span_boxes if self.want_boxes else None)
 
 
 class ImageSource:
@@ -1245,6 +1253,7 @@ LATIN_LABELS = {'UP','DN','EV','PS','DS','AD','WC','PD','EPS','TPS','EL','FL','G
 OCR_STATS={}   # per page: words removed by the detector veto and the script filter
 TEXT_MAP=[None]   # per page: the detector's text probability map (page pixels), taken from RapidOCR's own pass
 DETECTOR_VETO=.3  # a Tesseract fallback word is kept when the text probability somewhere in its box reaches this
+LEARN=[None]      # learning session of this conversion (scripts/learn.py); None when learning is off
 
 
 class _MapTap:
@@ -1280,6 +1289,16 @@ def text_likely(box):
         return True
     part=prob[max(0,y):y+h,max(0,x):x+w]
     return bool(part.size) and float(part.max())>=DETECTOR_VETO
+
+
+def text_probability(box):
+    """Highest detector text probability inside the box (the value text_likely compares); None without a map."""
+    prob=TEXT_MAP[0]
+    x,y,w,h=box
+    if prob is None or w<=0 or h<=0:
+        return None
+    part=prob[max(0,y):y+h,max(0,x):x+w]
+    return float(part.max()) if part.size else 0.
 
 
 def junk_script(value):
@@ -1342,7 +1361,11 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
     if engine=='tesseract':
         words=read_labels_tesseract(gray,job,lang,tessdata)
         OCR_STATS['script_dropped']=sum(junk_script(word.value) for word in words)
-        return [word for word in words if not junk_script(word.value)]
+        kept=[word for word in words if not junk_script(word.value)]
+        if LEARN[0] is not None:
+            LEARN[0].ocr(kept,['tesseract']*len(kept),[(w,'tesseract','script') for w in words if junk_script(w.value)],
+                         text_probability)
+        return kept
     unique=[]
     for word in sorted(rapid_words(gray),key=lambda item:item.confidence,reverse=True):
         x,y,w,h=word.box
@@ -1363,10 +1386,17 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
             # tiles sees no text there. Words where its probability map stays below DETECTOR_VETO are dropped.
             keep=[word for word in extra if text_likely(word.box)]
             OCR_STATS['detector_vetoed']=len(extra)-len(keep)
+            if LEARN[0] is not None:
+                vetoed=[(w,'tesseract','veto') for w in extra if not text_likely(w.box)]
             extra=keep
         else:
             OCR_STATS['detector_vetoed']=None
         unique+=extra
+    if LEARN[0] is not None:
+        engines=['tesseract' if engine=='both' and i>=len(rapid) else 'rapid' for i in range(len(unique))]
+        dropped=(vetoed if engine=='both' and TEXT_MAP[0] is not None else [])+[
+            (w,e,'script') for w,e in zip(unique,engines) if junk_script(w.value)]
+        engines=[e for w,e in zip(unique,engines) if not junk_script(w.value)]
     before=len(unique)
     unique=[word for word in unique if not junk_script(word.value)]
     OCR_STATS['script_dropped']=before-len(unique)
@@ -1374,6 +1404,8 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract'):
     snapped=[Word(room_name(word.value) if i in alone else word.value,word.box,word.confidence,word.vertical)
              for i,word in enumerate(unique)]
     OCR_STATS['room_names_corrected']=sum(a.value!=b.value for a,b in zip(unique,snapped))
+    if LEARN[0] is not None:
+        LEARN[0].ocr(snapped,engines,dropped,text_probability)
     return snapped
 
 
@@ -1660,26 +1692,42 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
             msp.add_line(*coords,dxfattribs={'layer':layer})
         else:
             msp.add_lwpolyline(coords,format='xy',dxfattribs={'layer':layer})
+    ocr_words=len(words)
+    learning=LEARN[0]
+    if learning is not None:
+        # Learned rules act on the texts only, after the scale and the line work were taken from the raw OCR words.
+        words=learning.raster(words,gray.shape,dpi,sx,sy,x_offset,None if args.no_ocr else args.ocr_engine_resolved)
     kept=[]
     for word in sorted(words,key=lambda item:item.confidence,reverse=True):
         x,y,w,h=word.box
         label=word.value
         if not re.search('[가-힣a-zA-Z0-9]',label) or len(label)<2 or word.confidence<40:
+            if learning is not None:
+                learning.dropped(word,'conf' if re.search('[가-힣a-zA-Z0-9]',label) and len(label)>=2 else 'chars')
             continue
         if any(abs(x+w/2-(a+c/2))<max(8,min(w,c)*.42) and abs(y+h/2-(b+d/2))<
                max(8,min(h,d)*.42) for a,b,c,d in kept):
+            if learning is not None:
+                learning.dropped(word,'dedupe')
             continue
         kept.append(word.box)
         num=number(label)
         normalized=re.sub(r'(?<=[가-힣])[-–](?=[가-힣0-9])','',label)
+        height=max(25,(w*sx if word.vertical else h*sy)*.84)
+        insert=(x_offset+(x+w/2)*sx,(heights-y-h/2)*sy)
         msp.add_text(str(num) if num else normalized,dxfattribs={'layer':'DIM_TEXT' if num else 'TEXT',
-                     'style':'PDF_OCR','height':max(25,(w*sx if word.vertical else h*sy)*.84),
+                     'style':'PDF_OCR','height':height,
                      'rotation':90 if word.vertical else 0}).set_placement(
-                     (x_offset+(x+w/2)*sx,(heights-y-h/2)*sy),align=TextEntityAlignment.MIDDLE_CENTER)
-    return gray.shape[1]*sx,{'deskew_degrees':angle,'mm_per_pixel_xy':[sx,sy],'scale_source':mode,
+                     insert,align=TextEntityAlignment.MIDDLE_CENTER)
+        if learning is not None:
+            learning.emitted(word,str(num) if num else normalized,'DIM_TEXT' if num else 'TEXT',insert,height)
+    info={'deskew_degrees':angle,'mm_per_pixel_xy':[sx,sy],'scale_source':mode,
                            'scale_observations_x':x_samples,'scale_observations_y':y_samples,
-                           'ocr_words':len(words),'ocr_filtered':dict(OCR_STATS),'ocr_engine':None if args.no_ocr else args.ocr_engine_resolved,'emitted_text':len(kept),'possible_wall_edges':len(paired),
+                           'ocr_words':ocr_words,'ocr_filtered':dict(OCR_STATS),'ocr_engine':None if args.no_ocr else args.ocr_engine_resolved,'emitted_text':len(kept),'possible_wall_edges':len(paired),
                            'processing_dpi':dpi,'scale_verified':mode!='nominal paper scale; model scale unverified'}
+    if learning is not None:
+        info['learning']=learning.page_report()
+    return gray.shape[1]*sx,info
 
 
 
@@ -1766,6 +1814,8 @@ def publish(product, dest):
 
 def main():
     global TESSERACT
+    if any(a.split('=')[0] in LEARN_COMMANDS for a in sys.argv[1:]):
+        return learn_main(sys.argv[1:])
     parser=argparse.ArgumentParser(description=__doc__)
     parser.epilog = ('First-time setup: run this script with --setup and nothing else '
                      '(--setup --with-pymupdf also installs the optional AGPL-3.0 PyMuPDF back end). '
@@ -1807,6 +1857,11 @@ def main():
                              '(both when both are installed, else whichever is)')
     parser.add_argument('--dwg-engine',choices=['auto','autocad','oda','libredwg','none'],default='auto',
                         help='auto tries AutoCAD, then ODA File Converter, then LibreDWG, else writes DXF only')
+    parser.add_argument('--learn-store',type=Path,default=None,
+                        help=f'Learning on: apply what was learned and record this conversion in this folder (default '
+                             f'off; env {LEARN_ENV}). Learning itself happens only with --teach or --self-check')
+    parser.add_argument('--learn-readonly',action='store_true',
+                        help='With a learning store: apply the learned state but record nothing and write nothing')
     args=parser.parse_args()
     if args.tessdata is None and TESSDATA_DIR.is_dir():
         args.tessdata=TESSDATA_DIR
@@ -1867,6 +1922,19 @@ def main():
             'pdf_backend':None if args.pdf.suffix.lower() in IMAGE_SUFFIXES else args.pdf_backend,
             'environment':environment_facts(args.tessdata,args.lang.split('+'),engines),'warnings':[]}
     auto_template=(not args.template and not args.no_auto_template and bool(engines) and engines[0][0]=='autocad')
+    learn_dir=args.learn_store or (Path(os.environ[LEARN_ENV]) if os.environ.get(LEARN_ENV) else None)
+    LEARN[0]=None
+    if learn_dir:
+        learn=learn_module()
+        store,warning=learn.Store.open(learn_dir.expanduser().resolve())
+        if warning:
+            print(f'pdf2dwg: warning: {warning}', file=sys.stderr)
+            report['warnings'].append(warning)
+        else:
+            options={k:str(getattr(args,k)) for k in ('mode','paper_scale','mm_per_pixel','dpi','lang','no_ocr','layers',
+                                                       'pdf_backend','ocr_engine_resolved','page')}
+            LEARN[0]=learn.Session(store,args.learn_readonly,ROOM_NAMES,Word,sha256_file(args.pdf),options,
+                                   [args.page] if args.page else 'all')
     source=open_source(args.pdf,args.pdf_backend)
     try:
         with tempfile.TemporaryDirectory(prefix='.pdf2dwg-',dir=work_parent(args.out_dir)) as tmp:
@@ -1890,6 +1958,8 @@ def main():
                 folder.mkdir()
                 if isinstance(source,ImageSource):
                     mode,coverage='raster',1.
+                    if LEARN[0] is not None:
+                        LEARN[0].begin_page(i+1,mode)
                     dpi=source.dpi or args.dpi or DEFAULT_DPI
                     resolution_check(i+1,(source.dpi,source.dpi) if source.dpi else None,report['warnings'])
                     width,info=raster_page(msp,source.gray,dpi,args,x_offset,folder)
@@ -1898,11 +1968,16 @@ def main():
                     page=source.page(i)
                     detected,paths,coverage=pdf_mode(page)
                     mode=detected if args.mode=='auto' else args.mode
+                    if LEARN[0] is not None:
+                        LEARN[0].begin_page(i+1,mode)
                     if mode=='vector':
                         if args.layers=='single':
                             page.path_styles=None
                             page.span_layers=None
                         width,info=vector_page(msp,page,paths,args.paper_scale or 1,x_offset)
+                        if LEARN[0] is not None:
+                            LEARN[0].vector(page)
+                            info['learning']=LEARN[0].page_report()
                     else:
                         dpi,why=choose_dpi(args,page.image_ppi)
                         resolution_check(i+1,page.image_ppi,report['warnings'])
@@ -1917,6 +1992,8 @@ def main():
             progress(90,'save')
             report['dxf_audit']=audit_doc(doc)
             staged=[work/p.name for p in output]
+            if LEARN[0] is not None and not LEARN[0].readonly:
+                doc.header['$FINGERPRINTGUID']=LEARN[0].guid    # lets a corrected copy be matched to its record
             doc.saveas(staged[0])
             report['dwg_reopen']={'exporter':None,'note':'no DWG writer available; DXF only'}
             failures=[]
@@ -1947,6 +2024,19 @@ def main():
                 raise
     finally:
         source.close()
+    if LEARN[0] is not None:
+        import time
+        session=LEARN[0]
+        changes=sum(len(p['applied']) for p in session.pages)
+        started=time.perf_counter()
+        try:
+            session.finish()
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f'pdf2dwg: warning: learning record not saved: {exc}', file=sys.stderr)
+        print(f'pdf2dwg: learning: state {session.state["id"] or "none"}, {changes} learned change(s) applied; '
+              f'apply {session.seconds*1000:.1f} ms, record {(time.perf_counter()-started)*1000:.1f} ms',
+              file=sys.stderr)
+        LEARN[0]=None
     progress(100,'done')
     print(json.dumps({'dxf':str(output[0]),'dwg':str(output[1]) if output[1].exists() else None,'report':str(output[2])},
                      ensure_ascii=False))
@@ -1961,6 +2051,183 @@ def main():
 
 TESSERACT=None
 DEFAULT_DPI=248
+LEARN_ENV='PDF2DWG_LEARN_DIR'
+LEARN_COMMANDS=('--teach','--self-check','--learn-undo','--learn-reset','--learn-status','--learn-export','--learn-import')
+
+
+def learn_module():
+    """scripts/learn.py (imported only when learning is used; the runtime runs this file with -I, so its folder is
+    put on the path here)."""
+    here=str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0,here)
+    # The runtime runs with -I, which ignores PYTHONDONTWRITEBYTECODE: no __pycache__ in the program folder.
+    before,sys.dont_write_bytecode=sys.dont_write_bytecode,True
+    try:
+        import learn
+    finally:
+        sys.dont_write_bytecode=before
+    return learn
+
+
+def learn_main(argv):
+    """Learning commands. Each prints one JSON line. Exit 0 done (also when the guard rejected what was given),
+    1 not matched or failed, 2 usage."""
+    parser=argparse.ArgumentParser(prog='pdf2dwg',description='Learning commands (the conversion itself never learns)')
+    parser.add_argument('--learn-store',type=Path,default=None,help=f'Learning folder (or env {LEARN_ENV})')
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--teach',type=Path,metavar='CORRECTED.dxf',help='Learn from a corrected copy of our DXF')
+    group.add_argument('--self-check',type=Path,metavar='PDF',help='Learn from a PDF with real text: render it like a '
+                       'scan, read it with OCR and compare with its true text (once per new drawing style)')
+    group.add_argument('--learn-undo',action='store_true',help='Go back to the state before the last learning')
+    group.add_argument('--learn-reset',action='store_true',help='Delete everything learned in the store')
+    group.add_argument('--learn-status',action='store_true')
+    group.add_argument('--learn-export',type=Path,metavar='PACK.json',help='Write the learned rules (no drawings)')
+    group.add_argument('--learn-import',type=Path,metavar='PACK.json',help='Add a rules file; the guard checks it')
+    parser.add_argument('--page',type=int,help='--self-check: one-based page number (default: every page)')
+    parser.add_argument('--force',action='store_true',help='--self-check: also when the style was checked before')
+    parser.add_argument('--time-cap',type=positive_float,default=90.,help='--self-check: seconds (default 90)')
+    parser.add_argument('--ocr-engine',choices=['auto','both','rapid','tesseract'],default='auto')
+    parser.add_argument('--lang',default='kor+eng')
+    parser.add_argument('--tessdata',type=Path)
+    args=parser.parse_args(argv)
+    folder=args.learn_store or (Path(os.environ[LEARN_ENV]) if os.environ.get(LEARN_ENV) else None)
+    if not folder:
+        parser.error(f'a learning store is needed: --learn-store DIR or {LEARN_ENV}')
+    learn=learn_module()
+    store,warning=learn.Store.open(folder.expanduser().resolve())
+    if args.learn_reset:
+        store=store or learn.Store(folder.expanduser().resolve())
+        store.reset()
+        print(json.dumps({'reset':True,'store':str(store.root)},ensure_ascii=False))
+        return 0
+    if warning:
+        print(json.dumps({'error':warning},ensure_ascii=False))
+        return 1
+    if args.learn_status:
+        result=store.status()
+    elif args.learn_undo:
+        before,after=store.undo()
+        result={'undone':before,'active':after}
+    elif args.learn_export:
+        pack=learn.export_pack(store,args.learn_export.expanduser().resolve())
+        result={'exported':str(args.learn_export),'rules':len(pack['rules']),'vocab':len(pack['vocab'])}
+    elif args.learn_import:
+        result=learn.import_pack(store,args.learn_import.expanduser().resolve(),ROOM_NAMES)
+    elif args.teach:
+        path=args.teach.expanduser().resolve()
+        if not path.is_file():
+            parser.error(f'not found: {path}')
+        if path.suffix.lower()=='.dwg':
+            with tempfile.TemporaryDirectory(prefix='.pdf2dwg-teach-') as tmp:
+                dxf=Path(tmp)/'corrected.dxf'
+                decoder=None if HIDE_SYSTEM_TOOLS else shutil.which('dwg2dxf')
+                oda=find_oda()
+                if decoder:
+                    run_tool([decoder,'-o',dxf,path])
+                elif oda:
+                    (Path(tmp)/'read').mkdir()
+                    oda_transcode(oda,path,dxf,'DXF',Path(tmp)/'read')
+                else:
+                    print(json.dumps({'verdict':'unreadable','message':'No DWG reader is installed. Save the drawing '
+                                      'as DXF and give that file.','message_ko':'DWG를 읽을 프로그램이 없습니다. '
+                                      'DXF로 저장해서 다시 넣어 주세요.'},ensure_ascii=False))
+                    return 2
+                result=learn.teach(store,dxf,ROOM_NAMES)
+        else:
+            result=learn.teach(store,path,ROOM_NAMES)
+        print(json.dumps(result,ensure_ascii=False))
+        return 1 if result.get('verdict')=='unmatched' else 0
+    else:
+        result=self_check(args,store,learn)
+        print(json.dumps(result,ensure_ascii=False))
+        return 1 if result.get('verdict')=='failed' else 0
+    print(json.dumps(result,ensure_ascii=False))
+    return 0
+
+
+def noisy_scan(gray,seed):
+    """A poor-scan copy: slight blur and seeded grey noise (the same seed gives the same image)."""
+    rng=np.random.default_rng(seed)
+    blurred=cv2.GaussianBlur(gray,(3,3),0.8).astype(np.float32)
+    return np.clip(blurred+rng.normal(0,14,gray.shape),0,255).astype(np.uint8)
+
+
+def self_check(args,store,learn):
+    """R3b: render each text-bearing vector page at 150 and 200 ppi plus one seeded noisy copy, read it with the scan
+    OCR path (no deskew) and pair the words with the page's true text spans. Learns through the guard. The style is
+    marked as checked even when this fails or runs out of time."""
+    global TESSERACT
+    import time
+    start=time.monotonic()
+    pdf=args.self_check.expanduser().resolve()
+    if not pdf.is_file() or pdf.suffix.lower()!='.pdf':
+        return {'verdict':'failed','message':f'not a PDF: {pdf.name}'}
+    TESSERACT=find_tesseract()
+    tessdata=args.tessdata.resolve() if args.tessdata else (TESSDATA_DIR if TESSDATA_DIR.is_dir() else None)
+    tess_ok=bool(TESSERACT) and (not tessdata or all((tessdata/f'{l}.traineddata').is_file() for l in args.lang.split('+')))
+    if args.ocr_engine=='auto':
+        engine=('both' if tess_ok else 'rapid') if rapid_available() else 'tesseract'
+    else:
+        engine=args.ocr_engine
+    if engine in ('tesseract','both') and not tess_ok:
+        return {'verdict':'failed','message':'Tesseract OCR not found'}
+    sha=sha256_file(pdf)
+    PdfiumSource.want_boxes=True
+    source=PdfiumSource(pdf)
+    cases,styles,skipped,timed_out=[],[],[],False
+    try:
+        indices=[args.page-1] if args.page else list(range(len(source)))
+        with tempfile.TemporaryDirectory(prefix='.pdf2dwg-check-') as tmp:
+            for i in indices:
+                page=source.page(i)
+                if pdf_mode(page)[0]!='vector' or not page.has_text:
+                    skipped.append({'page':i+1,'why':'no real text'})
+                    continue
+                fp=learn.vector_fingerprint(page)
+                if store.meta['seen_styles'].get(fp,{}).get('selfchecked') and not args.force:
+                    skipped.append({'page':i+1,'why':'style already checked'})
+                    continue
+                styles.append(fp)
+                spans=[(t.strip(),box,rot) for (t,_,_,rot),box in zip(page.spans,page.span_boxes) if t.strip()]
+                for n,(dpi,noise) in enumerate(((150,False),(200,False),(200,True))):
+                    if time.monotonic()-start>args.time_cap:
+                        timed_out=True
+                        break
+                    gray=page.render(dpi)
+                    if noise:
+                        gray=noisy_scan(gray,int(fp[:8],16))
+                    session=learn.Session(store,True,ROOM_NAMES,Word,sha,{},[])
+                    session.begin_page(i+1,'raster')
+                    LEARN[0]=session
+                    try:
+                        folder=Path(tmp)/f'p{i+1}-{n}'
+                        folder.mkdir()
+                        words=read_labels(gray,folder,args.lang,tessdata,engine)
+                    finally:
+                        LEARN[0]=None
+                    k=dpi/72
+                    truths=[]
+                    for text,(x0,y0,x1,y1),rot in spans:
+                        upright=abs(((rot+45)%180)-45)>45
+                        w,h=((y1-y0)*k,(x1-x0)*k) if upright else ((x1-x0)*k,(y1-y0)*k)
+                        truths.append({'t':learn.emit_text(text),'x':(x0+x1)/2*k,'y':(y0+y1)/2*k,'h':max(h,1.),'w':w})
+                    cases.append({'id':f'self-{sha[:12]}-p{i+1}-{dpi}{"n" if noise else ""}','source':'selfcheck',
+                                  'fp':fp,'img':[int(gray.shape[1]),int(gray.shape[0])],
+                                  'words':session.words_of(words,engine)+session.page['words_dropped'],'truths':truths})
+                if timed_out:
+                    break
+        result=learn.learn(store,cases,ROOM_NAMES,f'selfcheck:{sha[:12]}') if cases else {'verdict':'nothing to learn'}
+    finally:
+        source.close()
+        PdfiumSource.want_boxes=False
+        for fp in styles:
+            try:
+                store.mark_style(fp,selfchecked=True)
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(f'pdf2dwg: warning: style not marked: {exc}', file=sys.stderr)
+    return {**result,'cases':[c['id'] for c in cases],'skipped':skipped,'timed_out':timed_out,'engine':engine,
+            'seconds_total':round(time.monotonic()-start,2)}
 
 
 def run_cli():

@@ -1,0 +1,324 @@
+"""Unit tests of scripts/learn.py (learning from use): python scripts/test_learn.py (exit 0 = pass).
+Needs numpy and ezdxf only; no OCR, no network (every test runs with sockets blocked)."""
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import learn as L  # noqa: E402
+
+ROOMS = ('안방', '주방', '부엌', '현관', '욕실', '화장실', '다용도실', '세탁실', '식당', '침실', '거실', '발코니', '창고',
+         '서재', '보일러실', '다락', '베란다', '계단실', '복도', '로비', '주차장', '대피공간')
+MAGIC = (b'%PDF', b'\x89PNG', b'\xff\xd8\xff', b'II*\x00', b'MM\x00*', b'GIF8')
+
+
+def word(t, x, y, conf=95., eng='rapid', h=20, prob=.9, drop=None):
+    return {'t': t, 'box': [x, y, 22 * max(len(t), 1), h], 'conf': conf, 'cn': L.norm_conf(conf, eng), 'eng': eng,
+            'prob': prob, 'vert': False, 'drop': drop}
+
+
+def truth(t, x, y, h=20):
+    return {'t': t, 'x': x + 11 * max(len(t), 1), 'y': y + h / 2, 'h': h}
+
+
+def case(cid, pairs, source='teach', extra_words=()):
+    """pairs: (read, true, x, y[, conf]); read None = missed, true None = false text."""
+    words, truths = list(extra_words), []
+    for p in pairs:
+        read, true, x, y = p[:4]
+        conf = p[4] if len(p) > 4 else 95.
+        if read is not None:
+            words.append(word(read, x, y, conf))
+        if true is not None:
+            truths.append(truth(true, x, y))
+    return {'id': cid, 'source': source, 'img': [2000, 1500], 'words': words, 'truths': truths}
+
+
+class Blocked(OSError):
+    pass
+
+
+def no_network(*args, **kwargs):
+    raise Blocked('network use attempted')
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.patches = [mock.patch.object(socket, 'socket', no_network),
+                        mock.patch.object(socket, 'create_connection', no_network),
+                        mock.patch.object(socket, 'getaddrinfo', no_network)]
+        for p in self.patches:
+            p.start()
+        self.tmp = tempfile.TemporaryDirectory(prefix='학습 테스트 ')
+        self.root = Path(self.tmp.name) / '사용자 폴더' / 'learning'
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def store(self):
+        store, warning = L.Store.open(self.root)
+        self.assertIsNone(warning)
+        return store
+
+
+class StoreTests(Base):
+    def test_atomic_write_keeps_old_file_on_failure(self):
+        path = self.root / 'x.json'
+        L.atomic_write_json(path, {'a': 1})
+        with mock.patch.object(L.os, 'replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                L.atomic_write_json(path, {'a': 2})
+        self.assertEqual(L.read_json(path), {'a': 1})
+
+    def test_lock_busy_and_stale(self):
+        store = self.store()
+        with mock.patch.object(L, 'LOCK_WAIT', .2):
+            with store.lock():
+                started = time.monotonic()
+                with self.assertRaises(L.StoreBusy):
+                    with store.lock():
+                        pass
+                self.assertLess(time.monotonic() - started, 2)
+        lock = self.root / '.lock'
+        lock.write_text('999999 0\n')
+        old = time.time() - L.LOCK_STALE - 5
+        os.utime(lock, (old, old))
+        with store.lock():           # a stale lock (crashed writer) is broken
+            pass
+        self.assertFalse(lock.exists())
+
+    def test_rollback_and_reset(self):
+        store = self.store()
+        s1 = store.activate({'vocab': ['드레스룸'], 'rules': {}, 'filter': None, 'source': 't1'}, {'ok': True})
+        s2 = store.activate({'vocab': ['드레스룸'], 'rules': {'연관': '현관'}, 'filter': None, 'source': 't2'},
+                            {'ok': True})
+        self.assertEqual((s1, s2), ('s0001', 's0002'))
+        self.assertEqual(store.active()['id'], 's0002')
+        self.assertEqual(store.undo(), ('s0002', 's0001'))
+        self.assertEqual(L.Store.open(self.root)[0].active()['rules'], {})
+        self.assertEqual(store.undo(), ('s0001', None))
+        self.assertEqual(store.active()['id'], None)
+        store.reset()
+        self.assertEqual(store.status()['states'], [])
+        self.assertFalse((self.root / 'store.json').exists())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [])
+
+    def test_broken_or_unknown_store_is_ignored_with_a_warning(self):
+        self.root.mkdir(parents=True)
+        (self.root / 'store.json').write_text('{not json', encoding='utf-8')
+        store, warning = L.Store.open(self.root)
+        self.assertIsNone(store)
+        self.assertIn('ignored', warning)
+        (self.root / 'store.json').write_text(json.dumps({'schema': 99, 'active': None}), encoding='utf-8')
+        self.assertIn('unknown store schema', L.Store.open(self.root)[1])
+        (self.root / 'store.json').write_text(json.dumps({'schema': 1, 'active': 's0007'}), encoding='utf-8')
+        self.assertIn('s0007', L.Store.open(self.root)[1])
+
+    def test_size_cap_drops_oldest_untaught_records_only(self):
+        store = self.store()
+        for k in range(5):
+            store.save_record({'rid': f'r{k}', 'created': f'2026-01-0{k + 1}', 'pages': [], 'pad': 'x' * 2000}, {})
+            os.utime(self.root / 'records' / f'r{k}.json', (1000 + k, 1000 + k))
+        store.save_case({'id': 'teach-r0-p1', 'rid': 'r0', 'status': 'accepted', 'words': [], 'truths': []})
+        with store.lock():
+            store.prune(cap=store.size() - 4000)
+        left = sorted(p.stem for p in (self.root / 'records').glob('*.json'))
+        self.assertIn('r0', left)                       # used by a case: kept although oldest
+        self.assertNotIn('r1', left)
+        self.assertIn('r4', left)
+
+
+class TextTests(unittest.TestCase):
+    def test_jamo_distance(self):
+        self.assertEqual(L.distance('연관', '현관'), 1)
+        self.assertTrue(L.close_enough('연관', '현관'))
+        self.assertEqual(L.distance('주차', '주방'), 2)
+        self.assertFalse(L.close_enough('주차', '주방'))
+        self.assertTrue(L.close_enough('드래스룸', '드레스룸'))
+        self.assertFalse(L.close_enough('UP', 'DN'))
+        self.assertEqual(L.jamo('각'), ['ᄀ', 'ᅡ', 'ᆨ'])
+
+    def test_conf_normalised_per_engine(self):
+        self.assertAlmostEqual(L.norm_conf(55, 'tesseract'), .55)
+        self.assertAlmostEqual(L.norm_conf(99.5, 'rapid'), .995)   # RapidOCR 0-1 score, stored x100 in Word
+
+    def test_select_mirrors_emit_loop(self):
+        words = [word('거실', 100, 100, 90), word('거실', 104, 102, 80), word('x', 300, 300, 99),
+                 word('2,400', 500, 100, 70), word('주방', 700, 100, 30)]
+        self.assertEqual(L.select(words), [(0, '거실', 'TEXT'), (3, '2400', 'DIM_TEXT')])
+
+
+class ApplyTests(Base):
+    def test_order_rule_then_snap_then_filter(self):
+        filt = {'features': list(L.FEATURES), 'mean': [0.] * len(L.FEATURES), 'std': [1.] * len(L.FEATURES),
+                'w': [-40.] + [0.] * (len(L.FEATURES) - 1), 'b': 30., 'drop_at': .9}   # drops low-confidence words
+        state = {'rules': {'연관': '현관'}, 'vocab': ['드레스룸', '팬트리'], 'filter': filt}
+        words = [word('연관', 0, 0, 50), word('드래스룸', 0, 100, 50), word('패트리', 0, 200, 99),
+                 word('삐', 0, 300, 50), word('3,600', 0, 400, 50), word('주차', 0, 500, 50)]
+        out, applied, dropped = L.apply_state(state, words, ROOMS)
+        self.assertEqual([a['kind'] for a in applied], ['rule', 'vocab', 'filter', 'filter'])
+        self.assertEqual([w['t'] for w in out], ['현관', '드레스룸', '패트리', '3,600'])
+        self.assertEqual(dropped, [3, 5])               # fixed words (rule, snap) and figures are not filtered
+
+    def test_snap_never_touches_known_words_and_needs_a_unique_candidate(self):
+        state = {'rules': {}, 'vocab': ['주차', '주밤', '거실'], 'filter': None}
+        words = [word('주방', 0, 0, 40), word('거실', 0, 50, 40), word('주자', 0, 100, 40), word('주차', 0, 150, 40)]
+        out, applied, _ = L.apply_state(state, words, ROOMS)
+        # 주방 is a room name: never snapped to 주밤 (one jamo away); 주자 -> 주차 (unique, one jamo)
+        self.assertEqual([w['t'] for w in out], ['주방', '거실', '주차', '주차'])
+        state = {'rules': {}, 'vocab': ['가나', '가다'], 'filter': None}
+        out, applied, _ = L.apply_state(state, [word('가라', 0, 0, 40)], ROOMS)
+        self.assertEqual(applied, [])                   # two candidates: no snap
+        out, applied, _ = L.apply_state({'rules': {}, 'vocab': ['드레스룸'], 'filter': None},
+                                        [word('드래스룸', 0, 0, 95)], ROOMS)
+        self.assertEqual(applied, [])                   # read with high confidence: kept as read
+
+    def test_same_cases_same_state(self):
+        cases = [case(f'c{k}', [('연관', '현관', 100, 100), ('드래스룸', '드레스룸', 400, 100, 50),
+                                ('삐삐', None, 700, 700, 60), ('거실', '거실', 100, 400)] +
+                      [(f'방{j}', f'방{j}', 100 + 60 * j, 900) for j in range(8)] +
+                      [('IIII', None, 1200 + 40 * j, 1100, 45) for j in range(3)]) for k in range(4)]
+        a = L.build_state(cases, ROOMS, 'x')
+        b = L.build_state(list(reversed(cases)), ROOMS, 'x')
+        self.assertEqual(json.dumps(a, sort_keys=True), json.dumps(b, sort_keys=True))
+        self.assertEqual(a['rules'], {'연관': '현관', '드래스룸': '드레스룸'})
+        self.assertIsNotNone(a['filter'])
+        out1 = L.apply_state(a, cases[0]['words'], ROOMS)
+        out2 = L.apply_state(b, cases[0]['words'], ROOMS)
+        self.assertEqual(out1, out2)
+
+    def test_rule_suspended_when_also_seen_correct(self):
+        cases = [case('c1', [('현관', '현관', 0, 0)]), case('c2', [('현관', '현간', 0, 0)])]
+        self.assertEqual(L.build_state(cases, ROOMS, 'x')['rules'], {})
+        self.assertEqual(L.build_state(cases[1:], ROOMS, 'x')['rules'], {'현관': '현간'})
+        far = [case('c3', [('현관', '전실', 0, 0)])]       # far from what was read: a pairing slip, no rule
+        self.assertEqual(L.build_state(far, ROOMS, 'x')['rules'], {})
+
+
+class GuardTests(Base):
+    def guard_cases(self):
+        return [case('g1', [('주방', '주방', 100, 100), ('거실', '거실', 400, 100), ('연관', '현관', 700, 100)],
+                     'guard')]
+
+    def test_good_teach_accepted_wrong_teach_rejected(self):
+        store = self.store()
+        good = case('teach-a', [('연관', '현관', 100, 100), ('거실', '거실', 400, 100)])
+        result = L.learn(store, [good], ROOMS, 'teach:a', self.guard_cases())
+        self.assertEqual(result['verdict'], 'accepted', result)
+        self.assertEqual(store.active()['rules'], {'연관': '현관'})
+        wrong = case('teach-b', [('주방', '주차', 100, 100), ('거실', None, 400, 100)])
+        before = store.active()
+        result = L.learn(store, [wrong], ROOMS, 'teach:b', self.guard_cases())
+        self.assertEqual(result['verdict'], 'rejected', result)
+        self.assertIn('g1', result['guard']['worse'])
+        self.assertEqual(store.active(), before)
+        self.assertEqual([c['id'] for c in store.cases('rejected')], ['teach-b'])
+        log = (self.root / 'log.jsonl').read_text(encoding='utf-8')
+        self.assertIn('"rejected"', log)
+
+    def test_candidate_that_fixes_nothing_is_rejected(self):
+        store = self.store()
+        result = L.learn(store, [case('teach-c', [('거실', '거실', 100, 100)])], ROOMS, 'teach:c', self.guard_cases())
+        self.assertEqual(result['verdict'], 'rejected')
+        self.assertIn('fixes none', result['reason'])
+
+    def test_missing_guard_set_rejects(self):
+        store = self.store()
+        with mock.patch.object(L, 'guard_set_path', return_value=self.root / 'absent.json'):
+            result = L.learn(store, [case('teach-d', [('연관', '현관', 0, 0)])], ROOMS, 'teach:d')
+        self.assertEqual(result['verdict'], 'rejected')
+
+    def test_packs_go_through_the_guard_and_hold_no_drawings(self):
+        store = self.store()
+        L.learn(store, [case('teach-a', [('연관', '현관', 100, 100)])], ROOMS, 'teach:a', self.guard_cases())
+        pack = self.root.parent / '규칙 묶음.json'
+        L.export_pack(store, pack)
+        data = L.read_json(pack)
+        self.assertEqual(sorted(data), ['filter', 'from_state', 'kind', 'rules', 'schema', 'vocab'])
+        other = L.Store.open(self.root.parent / 'other')[0]
+        self.assertEqual(L.import_pack(other, pack, ROOMS, self.guard_cases())['verdict'], 'accepted')
+        poisoned = self.root.parent / 'poisoned.json'
+        L.atomic_write_json(poisoned, {**data, 'rules': {'주방': '주차', '거실': '거울'}})
+        third = L.Store.open(self.root.parent / 'third')[0]
+        result = L.import_pack(third, poisoned, ROOMS, self.guard_cases())
+        self.assertEqual(result['verdict'], 'rejected')
+        self.assertIsNone(third.active()['id'])
+        L.atomic_write_json(poisoned, {'kind': 'something else'})
+        self.assertEqual(L.import_pack(third, poisoned, ROOMS, self.guard_cases())['verdict'], 'rejected')
+        for folder in (self.root, self.root.parent / 'other'):
+            for path in [*folder.rglob('*'), pack]:
+                if path.is_file():
+                    head = path.read_bytes()
+                    self.assertFalse(any(m in head for m in MAGIC), path)
+
+
+class SessionTests(Base):
+    def test_record_teach_and_guid(self):
+        import ezdxf
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class Word:
+            value: str
+            box: tuple
+            confidence: float
+            vertical: bool = False
+
+        store = self.store()
+        session = L.Session(store, False, ROOMS, Word, 'ab' * 32, {'mode': 'auto'}, 'all')
+        self.assertRegex(session.guid, r'^\{[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$')
+        session.begin_page(1, 'raster')
+        ws = [Word('연관', (100, 100, 44, 20), 90.), Word('거실', (400, 100, 44, 20), 95.), Word('xyz', (900, 900, 20, 20), 99.),
+              Word('=', (950, 900, 20, 20), 99.)]
+        session.ocr(ws[:2], ['rapid', 'rapid'], [(ws[2], 'tesseract', 'script'), (ws[3], 'tesseract', 'veto')],
+                    lambda box: .8)
+        out = session.raster(ws[:2], (1500, 2000), 200, 2.5, 2.5, 0., 'both')
+        self.assertEqual([w.value for w in out], ['연관', '거실'])
+        doc = ezdxf.new('R2010')
+        for w in out:
+            x, y, bw, bh = w.box
+            insert = ((x + bw / 2) * 2.5, (1500 - y - bh / 2) * 2.5)
+            session.emitted(w, w.value, 'TEXT', insert, 42.)
+            text = '현관' if w.value == '연관' else w.value
+            doc.modelspace().add_text(text, dxfattribs={'height': 42.}).set_placement(insert)
+        report = session.page_report()
+        self.assertEqual(report['notice']['id'], 'new_style_no_truth')
+        record = session.finish()
+        self.assertEqual([w['t'] for w in record['pages'][0]['words_dropped']], ['xyz'])
+        self.assertEqual(record['pages'][0]['words_dropped'][0]['drop'], 'script')
+        self.assertEqual(record['pages'][0]['dropped_counts'], {'script': 1, 'veto': 1})
+        self.assertEqual(record['pages'][0]['words'][0]['prob'], .8)
+        doc.header['$FINGERPRINTGUID'] = session.guid
+        corrected = self.root.parent / '고친 도면.dxf'
+        doc.saveas(corrected)
+        guard = [case('g1', [('연관', '현관', 100, 100), ('거실', '거실', 400, 100)], 'guard')]
+        result = L.teach(store, corrected, ROOMS, guard)
+        self.assertEqual(result['verdict'], 'accepted', result)
+        self.assertEqual(result['matched_by'], 'guid')
+        self.assertEqual(result['texts']['corrected'], 1)
+        self.assertEqual(store.active()['rules'], {'연관': '현관'})
+        session2 = L.Session(store, True, ROOMS, Word, 'ab' * 32, {'mode': 'auto'}, 'all')
+        session2.begin_page(1, 'raster')
+        session2.ocr(ws[:2], ['rapid', 'rapid'], [], lambda box: .8)
+        out = session2.raster(ws[:2], (1500, 2000), 200, 2.5, 2.5, 0., 'both')
+        self.assertEqual([w.value for w in out], ['현관', '거실'])
+        self.assertEqual(session2.page_report()['applied'][0]['rule'], 'rule:연관->현관')
+        self.assertNotIn('notice', session2.page_report())     # this style was taught
+        self.assertIsNone(session2.finish())                    # read-only: nothing written
+        stranger = ezdxf.new('R2010')
+        stranger.modelspace().add_text('다른 도면').set_placement((5, 5))
+        stranger.saveas(self.root.parent / 'stranger.dxf')
+        self.assertEqual(L.teach(store, self.root.parent / 'stranger.dxf', ROOMS, guard)['verdict'], 'unmatched')
+
+
+if __name__ == '__main__':
+    result = unittest.main(exit=False, verbosity=2).result
+    sys.exit(0 if result.wasSuccessful() else 1)

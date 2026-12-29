@@ -1,0 +1,1018 @@
+"""Learning from use: the converter gets more accurate on the drawings of the people who use it.
+
+Numpy only, no network. Every conversion with learning on keeps its raw OCR words (no image, no PDF, no source
+path) in a per-user store. Learning happens only when a truth arrives: a corrected DXF given back (teach), or a PDF
+that carries real text (self-check). A learned state (vocabulary, exact correction rules, a small false-text filter)
+becomes active only after the guard has replayed the stored words and found it not worse anywhere and better on the
+case that triggered it. With learning off nothing in this module runs.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import time
+import unicodedata
+import uuid
+
+import numpy as np
+
+SCHEMA = 1
+LEARN_ENV = 'PDF2DWG_LEARN_DIR'
+STORE_CAP = 20 * 1024 * 1024       # bytes; oldest untaught records go first, cases and states are kept
+LOCK_STALE = 60.                   # seconds; the lock is held only around one store write
+LOCK_WAIT = 10.
+# Confidence scale per OCR engine as it arrives in pdf2dwg.Word: Tesseract reports 0-100; RapidOCR reports 0-1 and
+# rapid_words() stores it multiplied by 100. Every threshold below works on the normalised 0-1 value.
+ENGINE_CONF_SCALE = {'tesseract': 100., 'rapid': 100.}
+SNAP_MAX_CONF = .70                # only words read with less confidence than this may snap to the vocabulary
+FILTER_MIN_LABELS, FILTER_MIN_FALSE, FILTER_DROP_AT = 30, 8, .90
+FILTER_STEPS, FILTER_RATE, FILTER_L2 = 300, .5, 1e-3
+SELFCHECK_RULE_SUPPORT = 2         # a rule learned only from self-checks needs this many sightings
+RULE_MAX_DISTANCE = .6             # a correction rule must stay this close (edit distance / length) to what was read
+NOTICE = {'id': 'new_style_no_truth',
+          'ko': '이 도면을 고쳐서 다시 넣어 주시면 다음부터 더 정확해집니다.',
+          'en': 'If you correct this drawing and give it back, the next conversions will be more accurate.'}
+GUARD_FILE = 'guard_set.json'
+DROPPED_LISTED = 300               # per page: dropped OCR words listed in a record (most confident first)
+
+
+class StoreError(RuntimeError):
+    pass
+
+
+class StoreBusy(StoreError):
+    pass
+
+
+# ---------------------------------------------------------------- text helpers
+
+def norm_conf(value, engine):
+    return max(0., min(1., float(value) / ENGINE_CONF_SCALE.get(engine, 100.)))
+
+
+def number(value):
+    """Same rule as pdf2dwg.number: a dimension figure (DIM_TEXT)."""
+    clean = re.sub(r'[,\s]', '', value)
+    return int(clean) if re.fullmatch(r'[1-9]\d{2,4}', clean) and int(clean) >= 500 else None
+
+
+def emit_text(value):
+    """The text pdf2dwg writes for an OCR word (raster_page emit loop)."""
+    num = number(value)
+    return str(num) if num else re.sub(r'(?<=[가-힣])[-–](?=[가-힣0-9])', '', value)
+
+
+def jamo(text):
+    """Hangul syllables decomposed into initial, medial and (if any) final jamo; other characters unchanged."""
+    out = []
+    for ch in text:
+        code = ord(ch) - 0xAC00
+        if 0 <= code < 11172:
+            out.append(chr(0x1100 + code // 588))
+            out.append(chr(0x1161 + (code % 588) // 28))
+            if code % 28:
+                out.append(chr(0x11A7 + code % 28))
+        else:
+            out.append(ch)
+    return out
+
+
+def levenshtein(a, b):
+    if len(a) < len(b):
+        a, b = b, a
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+def has_hangul(text):
+    return bool(re.search('[가-힣]', text))
+
+
+def distance(a, b):
+    """Edit distance; on decomposed jamo when either word holds Hangul (연관 -> 현관 is 1, 주차 -> 주방 is 2)."""
+    if has_hangul(a) or has_hangul(b):
+        return levenshtein(jamo(a), jamo(b))
+    return levenshtein(a, b)
+
+
+def close_enough(word, target):
+    """Near-word test for the vocabulary snap: one jamo/letter for short words, 15 % of the length for long ones."""
+    if has_hangul(word) or has_hangul(target):
+        size = max(len(jamo(word)), len(jamo(target)))
+        if max(len(word), len(target)) <= 4:
+            return distance(word, target) <= 1
+        return distance(word, target) <= max(1, int(.15 * size))
+    if min(len(word), len(target)) < 4:
+        return False
+    return distance(word, target) <= max(1, int(.2 * max(len(word), len(target))))
+
+
+def vocab_word(text):
+    """Truth texts that may enter the vocabulary: words with Hangul or with four or more Latin letters, no digit."""
+    text = text.strip()
+    if len(text) < 2 or re.search(r'\d', text):
+        return False
+    return has_hangul(text) or len(re.sub('[^A-Za-z]', '', text)) >= 4
+
+
+# ---------------------------------------------------------------- files
+
+def atomic_write_json(path, obj):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp')
+    with open(tmp, 'w', encoding='utf-8') as handle:
+        json.dump(obj, handle, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    with open(path, encoding='utf-8') as handle:
+        return json.load(handle)
+
+
+def default_store_dir():
+    """The app's settings folder (gui/app.py settings_path) + learning/."""
+    if os.name == 'nt':
+        base = Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming')
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / 'pdf2dwg' / 'learning'
+
+
+def guard_set_path():
+    here = Path(__file__).resolve().parent
+    for base in (Path(getattr(sys, '_MEIPASS', here)) / 'learn', here.parent / 'learn'):
+        if (base / GUARD_FILE).is_file():
+            return base / GUARD_FILE
+    return here.parent / 'learn' / GUARD_FILE
+
+
+def load_guard_set(path=None):
+    path = Path(path) if path else guard_set_path()
+    data = read_json(path)
+    if data.get('schema') != SCHEMA or data.get('kind') != 'pdf2dwg-guard-set':
+        raise StoreError(f'guard set {path.name}: unknown format')
+    return data['cases']
+
+
+EMPTY_STATE = {'id': None, 'parent': None, 'vocab': [], 'rules': {}, 'filter': None}
+
+
+class Store:
+    """<root>/store.json, states/sNNNN.json (immutable), records/<rid>.json, cases/<id>.json, log.jsonl."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.meta = None
+
+    @classmethod
+    def open(cls, root):
+        """(store, None) or (None, warning). A missing store is created empty; a broken or unknown one is ignored."""
+        store = cls(root)
+        try:
+            store.load()
+            return store, None
+        except (StoreError, OSError, ValueError) as exc:
+            return None, f'learning store ignored ({exc}); converted without learning'
+
+    def load(self):
+        path = self.root / 'store.json'
+        if not path.exists():
+            if self.root.exists() and not self.root.is_dir():
+                raise StoreError('learning store path is not a folder')
+            self.meta = {'schema': SCHEMA, 'active': None, 'seen_styles': {}}
+            return self.meta
+        try:
+            meta = read_json(path)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise StoreError(f'store.json unreadable: {exc}') from exc
+        if not isinstance(meta, dict) or meta.get('schema') != SCHEMA:
+            raise StoreError(f'unknown store schema {meta.get("schema") if isinstance(meta, dict) else "?"}')
+        meta.setdefault('seen_styles', {})
+        meta.setdefault('active', None)
+        if meta['active'] is not None:
+            self.state(meta['active'])          # raises when the active state is missing or broken
+        self.meta = meta
+        return meta
+
+    # -- lock: held only around one write (never around OCR or a whole self-check)
+    @contextmanager
+    def lock(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.root / '.lock'
+        start = time.monotonic()
+        while True:
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, f'{os.getpid()} {time.time():.0f}\n'.encode())
+                os.close(fd)
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - path.stat().st_mtime > LOCK_STALE:
+                        path.unlink()
+                        continue
+                except FileNotFoundError:
+                    continue
+                if time.monotonic() - start > LOCK_WAIT:
+                    raise StoreBusy('learning store is busy (another conversion is writing)')
+                time.sleep(.05)
+        try:
+            yield
+        finally:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+
+    def _write_meta(self):
+        atomic_write_json(self.root / 'store.json', self.meta)
+
+    def log(self, event, **fields):
+        self.root.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'event': event, **fields},
+                          ensure_ascii=False, sort_keys=True)
+        with open(self.root / 'log.jsonl', 'a', encoding='utf-8') as handle:
+            handle.write(line + '\n')
+
+    # -- states
+    def state(self, sid):
+        if sid is None:
+            return dict(EMPTY_STATE)
+        path = self.root / 'states' / f'{sid}.json'
+        try:
+            data = read_json(path)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise StoreError(f'learned state {sid} unreadable: {exc}') from exc
+        if data.get('schema') != SCHEMA:
+            raise StoreError(f'learned state {sid}: unknown schema')
+        return data
+
+    def active(self):
+        return self.state(self.meta['active'])
+
+    def state_ids(self):
+        folder = self.root / 'states'
+        return sorted(p.stem for p in folder.glob('s*.json')) if folder.is_dir() else []
+
+    def activate(self, candidate, verdict):
+        """Store the candidate as a new immutable state and make it active. Returns its id."""
+        with self.lock():
+            self.load()
+            ids = self.state_ids()
+            sid = f's{(int(ids[-1][1:]) + 1) if ids else 1:04d}'
+            state = {**candidate, 'schema': SCHEMA, 'id': sid, 'parent': self.meta['active'], 'guard': verdict,
+                     'created': time.strftime('%Y-%m-%dT%H:%M:%S')}
+            atomic_write_json(self.root / 'states' / f'{sid}.json', state)
+            self.meta['active'] = sid
+            self._write_meta()
+            self.log('activated', state=sid, parent=state['parent'], source=candidate.get('source'))
+        return sid
+
+    def undo(self):
+        """One step back: the active state's parent becomes active (None = nothing learned)."""
+        with self.lock():
+            self.load()
+            current = self.meta['active']
+            if current is None:
+                return None, None
+            parent = self.state(current).get('parent')
+            self.meta['active'] = parent
+            self._write_meta()
+            self.log('undo', state=current, now=parent)
+        return current, parent
+
+    def reset(self):
+        """Delete everything this module wrote in the store folder (its own names only)."""
+        import shutil
+        with self.lock():
+            for name in ('states', 'records', 'cases'):
+                if (self.root / name).is_dir():
+                    shutil.rmtree(self.root / name)
+            for name in ('store.json', 'log.jsonl'):
+                (self.root / name).unlink(missing_ok=True)
+            for tmp in self.root.glob('.*.tmp'):
+                tmp.unlink()
+        self.meta = {'schema': SCHEMA, 'active': None, 'seen_styles': {}}
+
+    # -- records (one per conversion)
+    def save_record(self, record, styles):
+        with self.lock():
+            self.load()
+            atomic_write_json(self.root / 'records' / f'{record["rid"]}.json', record)
+            seen = self.meta['seen_styles']
+            for fp, flags in styles.items():
+                entry = seen.setdefault(fp, {'first': record['created']})
+                entry.update(flags)
+            self._write_meta()
+            self.prune()
+
+    def record(self, rid):
+        path = self.root / 'records' / f'{rid}.json'
+        return read_json(path) if path.is_file() else None
+
+    def records(self):
+        folder = self.root / 'records'
+        out = []
+        for path in sorted(folder.glob('*.json')) if folder.is_dir() else []:
+            try:
+                out.append(read_json(path))
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                continue
+        return out
+
+    def mark_style(self, fp, **flags):
+        with self.lock():
+            self.load()
+            self.meta['seen_styles'].setdefault(fp, {'first': time.strftime('%Y-%m-%dT%H:%M:%S')}).update(flags)
+            self._write_meta()
+
+    def size(self):
+        return sum(p.stat().st_size for p in self.root.rglob('*') if p.is_file())
+
+    def prune(self, cap=None):
+        """Called with the lock held. Oldest records not used by a case go first until the store fits the cap."""
+        cap = STORE_CAP if cap is None else cap
+        total = self.size()
+        if total <= cap:
+            return 0
+        used = {c.get('rid') for c in self.cases(status=None)}
+        removed = 0
+        folder = self.root / 'records'
+        candidates = sorted((p for p in folder.glob('*.json') if p.stem not in used),
+                            key=lambda p: (p.stat().st_mtime, p.name))
+        for path in candidates:
+            if total <= cap:
+                break
+            total -= path.stat().st_size
+            path.unlink()
+            removed += 1
+        if removed:
+            self.log('pruned', records=removed)
+        return removed
+
+    # -- cases (a truth for one page: taught or self-checked)
+    def save_case(self, case):
+        with self.lock():
+            atomic_write_json(self.root / 'cases' / f'{case["id"]}.json', case)
+
+    def set_case_status(self, cid, status):
+        with self.lock():
+            path = self.root / 'cases' / f'{cid}.json'
+            case = read_json(path)
+            case['status'] = status
+            atomic_write_json(path, case)
+
+    def cases(self, status='accepted'):
+        folder = self.root / 'cases'
+        out = []
+        for path in sorted(folder.glob('*.json')) if folder.is_dir() else []:
+            try:
+                case = read_json(path)
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if status is None or case.get('status') == status:
+                out.append(case)
+        return out
+
+    def status(self):
+        state = self.active()
+        return {'store': str(self.root), 'active': state['id'], 'states': self.state_ids(),
+                'rules': len(state['rules']), 'vocab': len(state['vocab']),
+                'filter': bool(state.get('filter')), 'records': len(list((self.root / 'records').glob('*.json')))
+                if (self.root / 'records').is_dir() else 0,
+                'cases': len(self.cases()), 'rejected_cases': len(self.cases('rejected')),
+                'styles_seen': len(self.meta['seen_styles']), 'bytes': self.size() if self.root.exists() else 0}
+
+
+# ---------------------------------------------------------------- the emit stage (mirror of pdf2dwg.raster_page)
+
+def select(words):
+    """Which words pdf2dwg.raster_page emits as text, in its order: list of (index, text, layer). words: dicts with
+    t, box, conf (raw Word.confidence). Keep identical to the emit loop of raster_page (a test checks it)."""
+    order = sorted(range(len(words)), key=lambda i: words[i]['conf'], reverse=True)
+    kept, out = [], []
+    for i in order:
+        word = words[i]
+        x, y, w, h = word['box']
+        label = word['t']
+        if not re.search('[가-힣a-zA-Z0-9]', label) or len(label) < 2 or word['conf'] < 40:
+            continue
+        if any(abs(x + w / 2 - (a + c / 2)) < max(8, min(w, c) * .42) and abs(y + h / 2 - (b + d / 2)) <
+               max(8, min(h, d) * .42) for a, b, c, d in kept):
+            continue
+        kept.append((x, y, w, h))
+        out.append((i, emit_text(label), 'DIM_TEXT' if number(label) else 'TEXT'))
+    return out
+
+
+# ---------------------------------------------------------------- learners
+
+FEATURES = ('conf', 'prob', 'has_prob', 'length', 'hangul', 'digit', 'latin', 'height', 'aspect', 'rapid', 'vertical')
+
+
+def features(words):
+    heights = [w['box'][2] if w.get('vert') else w['box'][3] for w in words] or [1]
+    median = float(np.median(heights)) or 1.
+    rows = []
+    for w in words:
+        t = w['t']
+        n = max(len(t), 1)
+        x, y, bw, bh = w['box']
+        h = bw if w.get('vert') else bh
+        prob = w.get('prob')
+        rows.append([w.get('cn', norm_conf(w['conf'], w.get('eng', 'tesseract'))),
+                     prob if prob is not None else 0., 0. if prob is None else 1., min(len(t), 20) / 10,
+                     len(re.findall('[가-힣]', t)) / n, len(re.findall('[0-9]', t)) / n,
+                     len(re.findall('[A-Za-z]', t)) / n, math.log(max(h, 1) / median),
+                     math.log(max(bw, 1) / max(bh, 1)), 1. if w.get('eng') == 'rapid' else 0.,
+                     1. if w.get('vert') else 0.])
+    return np.array(rows, dtype=np.float64).reshape(-1, len(FEATURES))
+
+
+def train_filter(X, y):
+    """Logistic regression, zero start, fixed steps: the same data gives the same weights on every computer."""
+    X = np.asarray(X, np.float64)
+    y = np.asarray(y, np.float64)
+    if len(y) < FILTER_MIN_LABELS or y.sum() < FILTER_MIN_FALSE or y.sum() == len(y):
+        return None
+    mean = X.mean(0)
+    std = X.std(0)
+    std[std < 1e-6] = 1.
+    Z = (X - mean) / std
+    w = np.zeros(Z.shape[1])
+    b = 0.
+    for _ in range(FILTER_STEPS):
+        p = 1 / (1 + np.exp(-(Z @ w + b)))
+        g = p - y
+        w -= FILTER_RATE * (Z.T @ g / len(y) + FILTER_L2 * w)
+        b -= FILTER_RATE * g.mean()
+    return {'features': list(FEATURES), 'mean': [round(v, 10) for v in mean], 'std': [round(v, 10) for v in std],
+            'w': [round(v, 10) for v in w], 'b': round(b, 10), 'labels': int(len(y)), 'false': int(y.sum()),
+            'drop_at': FILTER_DROP_AT}
+
+
+def filter_prob(model, words):
+    if not model or not words:
+        return np.zeros(len(words))
+    Z = (features(words) - np.array(model['mean'])) / np.array(model['std'])
+    return 1 / (1 + np.exp(-(Z @ np.array(model['w']) + model['b'])))
+
+
+def apply_state(state, words, room_names):
+    """Apply a learned state to the words that reach the emit stage. Order: exact rules, then the vocabulary snap,
+    then the false-text filter (words a rule or snap just fixed, and dimension figures, are never filtered).
+    Returns (new word dicts, applied changes, dropped indexes)."""
+    rules = state.get('rules') or {}
+    vocab = sorted(state.get('vocab') or [])
+    vocab_set, rooms = set(vocab), set(room_names)
+    out, applied, fixed = [], [], set()
+    for i, word in enumerate(words):
+        word = dict(word)
+        before = word['t']
+        x, y, w, h = word['box']
+        if before in rules:
+            word['t'] = rules[before]
+            fixed.add(i)
+            applied.append({'rule': f'rule:{before}->{rules[before]}', 'kind': 'rule', 'before': before,
+                            'after': word['t'], 'box': [x, y, w, h], 'index': i})
+        elif (vocab and before not in vocab_set and before not in rooms and not re.search(r'\d', before)
+              and norm_conf(word['conf'], word.get('eng', 'tesseract')) < SNAP_MAX_CONF and len(before) >= 2):
+            near = [v for v in vocab if close_enough(before, v)]
+            if len(near) == 1:
+                word['t'] = near[0]
+                fixed.add(i)
+                applied.append({'rule': f'vocab:{near[0]}', 'kind': 'vocab', 'before': before, 'after': near[0],
+                                'box': [x, y, w, h], 'index': i})
+        out.append(word)
+    dropped = []
+    model = state.get('filter')
+    if model:
+        probs = filter_prob(model, out)
+        for i, (word, p) in enumerate(zip(out, probs)):
+            if i in fixed or number(word['t']) or p < model.get('drop_at', FILTER_DROP_AT):
+                continue
+            dropped.append(i)
+            x, y, w, h = word['box']
+            applied.append({'rule': 'filter', 'kind': 'filter', 'before': word['t'], 'after': None,
+                            'p_false': round(float(p), 4), 'box': [x, y, w, h], 'index': i})
+    applied.sort(key=lambda a: (a['index'], a['kind'] == 'filter'))
+    return [w for i, w in enumerate(out) if i not in set(dropped)], applied, dropped
+
+
+# ---------------------------------------------------------------- replay and scoring
+
+def emit_words(case):
+    """The words of a case that reached the emit stage (script/veto drops never do)."""
+    return [w for w in case['words'] if w.get('drop') not in ('script', 'veto')]
+
+
+def text_width(text, h):
+    return sum(1. if unicodedata.east_asian_width(c) in 'WF' else .6 for c in text) * h
+
+
+def match(emitted, truths):
+    """Pair emitted texts with truth texts by position (greedy, nearest first, ties by index).
+    emitted: (text, cx, cy, h); truths: dicts t, x, y (centre, page pixels), h. Returns pairs (ei, ti)."""
+    cands = []
+    for i, (_, cx, cy, h) in enumerate(emitted):
+        for j, t in enumerate(truths):
+            tol = max(1.5 * max(t['h'], 1), .5 * t.get('w', text_width(t['t'], t['h'])), .8 * h)
+            d = math.hypot(cx - t['x'], cy - t['y'])
+            if d <= tol:
+                cands.append((d, i, j))
+    cands.sort()
+    used_e, used_t, pairs = set(), set(), []
+    for d, i, j in cands:
+        if i not in used_e and j not in used_t:
+            used_e.add(i)
+            used_t.add(j)
+            pairs.append((i, j))
+    return sorted(pairs)
+
+
+def centre(word):
+    x, y, w, h = word['box']
+    return x + w / 2, y + h / 2, (w if word.get('vert') else h)
+
+
+def score(state, case, room_names):
+    """Errors of a state on one case: wrong (paired, text differs), false (emitted, no truth), missing."""
+    words, _, _ = apply_state(state, emit_words(case), room_names)
+    chosen = select(words)
+    emitted = [(text, *centre(words[i])) for i, text, _ in chosen]
+    truths = case['truths']
+    pairs = match(emitted, truths)
+    wrong = sum(emitted[i][0] != truths[j]['t'] for i, j in pairs)
+    exact = len(pairs) - wrong
+    chars = sum(max(0, len(truths[j]['t']) - distance(emitted[i][0], truths[j]['t'])) for i, j in pairs)
+    return {'wrong': wrong, 'false': len(emitted) - len(pairs), 'missing': len(truths) - len(pairs),
+            'exact': exact, 'truths': len(truths), 'chars_ok': chars,
+            'chars': sum(len(t['t']) for t in truths), 'emitted': len(emitted)}
+
+
+def errors(s):
+    return s['wrong'] + s['false'] + s['missing']
+
+
+# ---------------------------------------------------------------- building a candidate from truths
+
+def build_state(cases, room_names, source):
+    """A candidate state from every accepted truth case. Deterministic: cases are taken sorted by id."""
+    votes, correct, kinds = {}, {}, {}
+    vocab = set()
+    X, y = [], []
+    for case in sorted(cases, key=lambda c: c['id']):
+        words = emit_words(case)
+        chosen = select(words)
+        emitted = [(text, *centre(words[i])) for i, text, _ in chosen]
+        truths = case['truths']
+        pairs = dict(match(emitted, truths))
+        for t in truths:
+            if vocab_word(t['t']):
+                vocab.add(t['t'].strip())
+        for k, (i, text, layer) in enumerate(chosen):
+            value = words[i]['t']
+            if k in pairs:
+                truth = truths[pairs[k]]['t']
+                if text == truth:
+                    correct[value] = correct.get(value, 0) + 1
+                else:
+                    votes.setdefault(value, {}).setdefault(truth, 0)
+                    votes[value][truth] += 1
+                    kinds.setdefault((value, truth), set()).add(case.get('source', 'teach'))
+            if layer != 'DIM_TEXT':
+                X.append(features([words[i]])[0])
+                y.append(0. if k in pairs else 1.)
+    rules = {}
+    for value in sorted(votes):
+        ranked = sorted(votes[value].items(), key=lambda kv: (-kv[1], kv[0]))
+        truth, count = ranked[0]
+        if len(ranked) > 1 and ranked[1][1] == count:
+            continue                                 # two truths for one reading: no rule
+        if correct.get(value):
+            continue                                 # the same reading was also seen correct: suspended
+        if 'teach' not in kinds[(value, truth)] and count < SELFCHECK_RULE_SUPPORT:
+            continue
+        if distance(value, truth) > RULE_MAX_DISTANCE * max(len(jamo(value)), len(jamo(truth))):
+            continue                                 # far from what was read: a pairing slip, not a misread
+        rules[value] = truth
+    model = train_filter(np.array(X).reshape(-1, len(FEATURES)), y) if X else None
+    return {'vocab': sorted(vocab), 'rules': rules, 'filter': model, 'source': source,
+            'cases': sorted(c['id'] for c in cases)}
+
+
+def tiers(candidate):
+    """The full candidate first, then smaller ones: without the filter, then rules only."""
+    yield 'full', candidate
+    if candidate.get('filter'):
+        yield 'no-filter', {**candidate, 'filter': None}
+    if candidate.get('vocab'):
+        yield 'rules-only', {**candidate, 'filter': None, 'vocab': []}
+
+
+def guard(candidate, active, cases, guard_cases, trigger_ids, room_names):
+    """Candidate passes when it is not worse than the active state on every stored case and every guard-set case,
+    and fixes at least one error of the triggering case(s)."""
+    worse, fixed, rows = [], 0, []
+    for group, items in (('stored', cases), ('guard', guard_cases)):
+        for case in items:
+            a, c = errors(score(active, case, room_names)), errors(score(candidate, case, room_names))
+            rows.append({'case': case['id'], 'group': group, 'active': a, 'candidate': c})
+            if c > a:
+                worse.append(case['id'])
+            if case['id'] in trigger_ids:
+                fixed += max(0, a - c)
+    return {'ok': not worse and fixed >= 1, 'worse': worse, 'fixed': fixed, 'cases': len(rows),
+            'errors_active': sum(r['active'] for r in rows), 'errors_candidate': sum(r['candidate'] for r in rows)}
+
+
+def learn(store, new_cases, room_names, source, guard_cases=None):
+    """Store the new truth case(s), build a candidate from all accepted cases and run the guard. A passing tier
+    becomes the active state; otherwise the new cases are kept as rejected and the reason is logged."""
+    start = time.perf_counter()
+    if guard_cases is None:
+        try:
+            guard_cases = load_guard_set()
+        except (OSError, ValueError, StoreError) as exc:
+            store.log('rejected', source=source, reason=f'guard set missing: {exc}')
+            return {'verdict': 'rejected', 'reason': f'guard set missing: {exc}', 'state': store.meta['active']}
+    for case in new_cases:
+        store.save_case({**case, 'status': 'pending'})
+    old = store.cases('accepted')
+    new_ids = {c['id'] for c in new_cases}
+    pool = [c for c in old if c['id'] not in new_ids] + [{**c, 'status': 'pending'} for c in new_cases]
+    active = store.active()
+    candidate = build_state(pool, room_names, source)
+    result = None
+    for tier, cand in tiers(candidate):
+        verdict = guard(cand, active, pool, guard_cases, new_ids, room_names)
+        if verdict['ok']:
+            result = (tier, cand, verdict)
+            break
+    if result is None:
+        first = guard(candidate, active, pool, guard_cases, new_ids, room_names)
+        for cid in sorted(new_ids):
+            store.set_case_status(cid, 'rejected')
+        reason = (f'worse on {len(first["worse"])} case(s): {", ".join(first["worse"][:5])}' if first['worse']
+                  else 'fixes none of the errors that triggered it')
+        store.log('rejected', source=source, reason=reason, cases=sorted(new_ids))
+        return {'verdict': 'rejected', 'reason': reason, 'guard': first, 'state': store.meta['active'],
+                'seconds': round(time.perf_counter() - start, 3)}
+    tier, cand, verdict = result
+    for cid in sorted(new_ids):
+        store.set_case_status(cid, 'accepted')
+    sid = store.activate(cand, {**verdict, 'tier': tier})
+    return {'verdict': 'accepted', 'state': sid, 'tier': tier, 'guard': verdict, 'rules': len(cand['rules']),
+            'vocab': len(cand['vocab']), 'filter': bool(cand.get('filter')),
+            'seconds': round(time.perf_counter() - start, 3)}
+
+
+# ---------------------------------------------------------------- packs (rules files to share; no records)
+
+def export_pack(store, path):
+    state = store.active()
+    pack = {'kind': 'pdf2dwg-learning-pack', 'schema': SCHEMA, 'from_state': state['id'],
+            'vocab': state['vocab'], 'rules': state['rules'], 'filter': state.get('filter')}
+    atomic_write_json(path, pack)
+    return pack
+
+
+def import_pack(store, path, room_names, guard_cases=None):
+    """Merge a pack into the active state; the result goes through the same guard (stored cases + guard set) and
+    must fix at least one error there."""
+    try:
+        pack = read_json(path)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return {'verdict': 'rejected', 'reason': f'pack unreadable: {exc}'}
+    if not isinstance(pack, dict) or pack.get('kind') != 'pdf2dwg-learning-pack' or pack.get('schema') != SCHEMA:
+        return {'verdict': 'rejected', 'reason': 'not a pdf2dwg learning pack of a known version'}
+    rules, vocab = pack.get('rules'), pack.get('vocab')
+    if not isinstance(rules, dict) or not isinstance(vocab, list) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in rules.items()) or not all(
+            isinstance(v, str) for v in vocab):
+        return {'verdict': 'rejected', 'reason': 'pack content malformed'}
+    model = pack.get('filter')
+    if model is not None and not (isinstance(model, dict) and model.get('features') == list(FEATURES)):
+        return {'verdict': 'rejected', 'reason': 'pack filter has unknown features'}
+    if guard_cases is None:
+        try:
+            guard_cases = load_guard_set()
+        except (OSError, ValueError, StoreError) as exc:
+            return {'verdict': 'rejected', 'reason': f'guard set missing: {exc}'}
+    active = store.active()
+    candidate = {'vocab': sorted(set(active['vocab']) | set(vocab)), 'rules': {**rules, **active['rules']},
+                 'filter': active.get('filter') or model, 'source': 'pack', 'cases': active.get('cases', [])}
+    cases = store.cases('accepted')
+    every = {c['id'] for c in cases} | {c['id'] for c in guard_cases}
+    for tier, cand in tiers(candidate):
+        verdict = guard(cand, active, cases, guard_cases, every, room_names)
+        if verdict['ok']:
+            sid = store.activate(cand, {**verdict, 'tier': tier})
+            return {'verdict': 'accepted', 'state': sid, 'tier': tier, 'guard': verdict}
+    first = guard(candidate, active, cases, guard_cases, every, room_names)
+    reason = (f'worse on {len(first["worse"])} case(s)' if first['worse']
+              else 'fixes no known error on this computer')
+    store.log('rejected', source='pack', reason=reason)
+    return {'verdict': 'rejected', 'reason': reason, 'guard': first}
+
+
+# ---------------------------------------------------------------- one conversion (record + apply)
+
+def guid_for(source_sha, options, pages):
+    digest = hashlib.sha256(json.dumps([source_sha, options, pages], sort_keys=True).encode()).digest()
+    return '{' + str(uuid.UUID(bytes=digest[:16], version=4)).upper() + '}'
+
+
+def style_fingerprint(info):
+    return hashlib.sha1(json.dumps(info, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def size_class(width_mm, height_mm):
+    side = max(width_mm, height_mm)
+    for name, limit in (('A4', 310), ('A3', 440), ('A2', 620), ('A1', 870), ('A0', 1230)):
+        if side <= limit:
+            return name
+    return 'large'
+
+
+def bucket(value, edges):
+    return sum(value >= e for e in edges)
+
+
+def vector_fingerprint(page_data):
+    """Style of a vector page with real text: paper size class, median text size and Hangul share."""
+    spans = [s for s in page_data.spans if s[0].strip()]
+    sizes = sorted(s[1] for s in spans) or [0]
+    hangul = sum(has_hangul(s[0]) for s in spans) / max(len(spans), 1)
+    info = {'mode': 'vector', 'size': size_class(page_data.width / 72 * 25.4, page_data.height / 72 * 25.4),
+            'text_pt': bucket(sizes[len(sizes) // 2], (5, 7, 9, 12, 16)), 'hangul': bucket(hangul, (.01, .25, .5, .75))}
+    return style_fingerprint(info)
+
+
+class Session:
+    """Learning for one conversion: applies the active state at the emit stage of each raster page and records the
+    OCR words (kept and dropped) so a corrected file can be matched back to this conversion later."""
+
+    def __init__(self, store, readonly, room_names, word_cls, source_sha, options, pages):
+        self.store, self.readonly, self.room_names, self.word_cls = store, readonly, room_names, word_cls
+        self.state = store.active()
+        self.source_sha, self.options = source_sha, options
+        self.guid = guid_for(source_sha, options, pages)
+        self.rid = self.guid.strip('{}').replace('-', '').lower()
+        self.pages, self.page = [], None
+        self.styles = {}
+        self.seconds = 0.
+
+    # -- OCR hook (pdf2dwg.read_labels)
+    def ocr(self, kept, engines, dropped, prob):
+        page = self.page
+        if page is None:
+            return
+        page['ocr'] = {id(w): (e, prob(w.box)) for w, e in zip(kept, engines)}
+        # Dropped words that could never become a text (fewer than two letters or digits: hatching read as '=', '4')
+        # are counted, not listed; a noisy scan has thousands of them.
+        listed = [(w, e, r) for w, e, r in dropped if len(re.findall('[가-힣A-Za-z0-9]', w.value)) >= 2]
+        listed = sorted(listed, key=lambda item: -item[0].confidence)[:DROPPED_LISTED]
+        page['words_dropped'] = [self._word(w, e, prob(w.box), reason) for w, e, reason in listed]
+        counts = {}
+        for _, _, reason in dropped:
+            counts[reason] = counts.get(reason, 0) + 1
+        page['dropped_counts'] = counts
+
+    def _word(self, w, engine, prob, drop=None, raw=None):
+        d = {'t': w.value, 'box': [int(v) for v in w.box], 'conf': round(float(w.confidence), 4),
+             'cn': round(norm_conf(w.confidence, engine), 4), 'eng': engine,
+             'prob': None if prob is None else round(float(prob), 4), 'vert': bool(w.vertical), 'drop': drop}
+        if raw is not None and raw != w.value:
+            d['raw'] = raw
+        return d
+
+    def begin_page(self, number, mode):
+        self.page = {'page': number, 'mode': mode, 'ocr': {}, 'words_dropped': [], 'applied': []}
+        self.pages.append(self.page)
+
+    def raster(self, words, image_shape, dpi, sx, sy, x_offset, engine):
+        """Called just before the emit loop. Returns the words the emit loop should use."""
+        start = time.perf_counter()
+        page = self.page
+        h_img, w_img = image_shape[:2]
+        default = engine if engine in ENGINE_CONF_SCALE else 'tesseract'
+        dicts = []
+        for w in words:
+            eng, prob = page['ocr'].get(id(w), (default, None))
+            dicts.append(self._word(w, eng, prob))
+        page.update({'img': [int(w_img), int(h_img)], 'dpi': dpi, 'sx': sx, 'sy': sy, 'x_offset': x_offset,
+                     'engine': engine, 'words': dicts})
+        heights = sorted((d['box'][2] if d['vert'] else d['box'][3]) for d in dicts) or [0]
+        hangul = sum(has_hangul(d['t']) for d in dicts) / max(len(dicts), 1)
+        info = {'mode': 'raster', 'size': size_class(w_img / dpi * 25.4, h_img / dpi * 25.4),
+                'ppi': int(round(dpi / 50.) * 50), 'engine': engine,
+                'text_mm': bucket(heights[len(heights) // 2] / dpi * 25.4, (1.5, 2, 2.5, 3, 4, 5)),
+                'hangul': bucket(hangul, (.01, .25, .5, .75))}
+        page['fp'] = style_fingerprint(info)
+        new, applied, _ = apply_state(self.state, dicts, self.room_names)
+        page['applied'] = applied
+        out_words = []
+        changed = {a['index']: a for a in applied}
+        removed = {a['index'] for a in applied if a['kind'] == 'filter'}
+        self.emit_index = {}
+        for i, w in enumerate(words):
+            if i in removed:
+                dicts[i]['drop'] = 'filter'
+                continue
+            if i in changed:
+                w = self.word_cls(changed[i]['after'], w.box, w.confidence, w.vertical)
+            self.emit_index[id(w)] = i
+            out_words.append(w)
+        self.seconds += time.perf_counter() - start
+        return out_words
+
+    def dropped(self, word, reason):
+        i = self.emit_index.get(id(word))
+        if i is not None:
+            self.page['words'][i]['drop'] = reason
+
+    def emitted(self, word, text, layer, insert, height):
+        i = self.emit_index.get(id(word))
+        if i is not None:
+            self.page['words'][i]['emit'] = {'text': text, 'layer': layer, 'x': round(insert[0], 4),
+                                             'y': round(insert[1], 4), 'h': round(height, 4)}
+
+    def vector(self, page_data):
+        self.page['fp'] = vector_fingerprint(page_data)
+        self.page['has_text'] = bool(page_data.has_text)
+
+    def words_of(self, words, engine):
+        """Word dicts of raw OCR words (no learned state applied), for the self-check."""
+        default = engine if engine in ENGINE_CONF_SCALE else 'tesseract'
+        return [self._word(w, *self.page['ocr'].get(id(w), (default, None))) for w in words]
+
+    def page_report(self):
+        page = self.page
+        fp = page.get('fp')
+        seen = self.store.meta['seen_styles'].get(fp, {}) if fp else {}
+        report = {'state': self.state['id'], 'record': None if self.readonly else self.guid, 'fingerprint': fp,
+                  'applied': [{k: a[k] for k in ('rule', 'before', 'after', 'box') if k in a} for a in page['applied']]}
+        if page['mode'] == 'raster' and page.get('words') and not (seen.get('taught') or seen.get('selfchecked')):
+            if not seen.get('hinted') and fp not in self.styles:
+                report['notice'] = NOTICE
+                self.styles.setdefault(fp, {})['hinted'] = True
+        if page['mode'] == 'vector' and page.get('has_text') and not seen.get('selfchecked'):
+            report['self_check_suggested'] = True
+        if fp:
+            self.styles.setdefault(fp, {})
+        return report
+
+    def finish(self, created=None):
+        if self.readonly:
+            return None
+        record = {'schema': SCHEMA, 'rid': self.rid, 'guid': self.guid, 'source_sha256': self.source_sha,
+                  'options': self.options, 'created': created or time.strftime('%Y-%m-%dT%H:%M:%S'),
+                  'state': self.state['id'],
+                  'pages': [{k: v for k, v in p.items() if k not in ('ocr',)} for p in self.pages]}
+        self.store.save_record(record, self.styles)
+        return record
+
+
+# ---------------------------------------------------------------- teach (a corrected DXF given back)
+
+def dxf_texts(doc):
+    out = []
+    for e in doc.modelspace():
+        kind = e.dxftype()
+        if kind == 'TEXT':
+            try:
+                point = e.get_placement()[1]
+            except Exception:
+                point = e.dxf.insert
+            out.append((e.dxf.text.strip(), float(point[0]), float(point[1]), float(e.dxf.get('height', 0) or 0)))
+        elif kind == 'MTEXT':
+            out.append((e.plain_text().strip(), float(e.dxf.insert[0]), float(e.dxf.insert[1]),
+                        float(e.dxf.get('char_height', 0) or 0)))
+    return [t for t in out if t[0]]
+
+
+def ours(record):
+    """Our emitted texts of a record: (page index, word index, text, x, y, h) in model units."""
+    out = []
+    for p, page in enumerate(record['pages']):
+        for i, w in enumerate(page.get('words') or []):
+            if w.get('emit'):
+                e = w['emit']
+                out.append((p, i, e['text'], e['x'], e['y'], e['h']))
+    return out
+
+
+def find_record(store, doc, texts):
+    guid = doc.header.get('$FINGERPRINTGUID')
+    if guid:
+        rid = str(guid).strip('{}').replace('-', '').lower()
+        if re.fullmatch('[0-9a-f]{32}', rid):
+            record = store.record(rid)
+            if record:
+                return record, 'guid'
+    best, best_share = None, 0.
+    for record in store.records():
+        mine = ours(record)
+        if not mine:
+            continue
+        hits = 0
+        for _, _, text, x, y, h in mine:
+            tol = max(1.5 * h, 300.)
+            if any(t == text and math.hypot(x - a, y - b) <= tol for t, a, b, _ in texts):
+                hits += 1
+        share = hits / len(mine)
+        if share > best_share:
+            best, best_share = record, share
+    if best is not None and best_share >= .8:
+        return best, f'texts {best_share:.0%}'
+    return None, None
+
+
+def teach_cases(record, texts):
+    """Truth cases (one per raster page) from the texts of a corrected drawing, matched by position to ours."""
+    cases, summary = [], {'corrected': 0, 'deleted': 0, 'added': 0, 'unchanged': 0}
+    pages = [p for p in record['pages'] if p.get('words') is not None and p.get('mode') == 'raster']
+    for page in pages:
+        sx, sy, xo = page['sx'], page['sy'], page['x_offset']
+        w_img, h_img = page['img']
+        mine = [(i, w['emit']) for i, w in enumerate(page['words']) if w.get('emit')]
+        theirs = []
+        for text, x, y, h in texts:
+            px, py = (x - xo) / sx, h_img - y / sy
+            if -0.02 * w_img <= px <= 1.02 * w_img and -0.02 * h_img <= py <= 1.02 * h_img:
+                theirs.append({'t': text, 'x': px, 'y': py, 'h': max(h / sy / .84, 1.)})
+        emitted = [(e['text'], *centre(page['words'][i])) for i, e in mine]
+        pairs = dict(match(emitted, theirs))
+        for k, (i, e) in enumerate(mine):
+            if k not in pairs:
+                summary['deleted'] += 1
+            elif theirs[pairs[k]]['t'] != e['text']:
+                summary['corrected'] += 1
+            else:
+                summary['unchanged'] += 1
+        summary['added'] += len(theirs) - len(pairs)
+        cases.append({'id': f'teach-{record["rid"]}-p{page["page"]}', 'source': 'teach', 'rid': record['rid'],
+                      'page': page['page'], 'fp': page.get('fp'), 'img': page['img'],
+                      'words': page['words'] + page.get('words_dropped', []), 'truths': theirs})
+    return cases, summary
+
+
+def teach(store, dxf_path, room_names, guard_cases=None):
+    import ezdxf
+    start = time.perf_counter()
+    doc = ezdxf.readfile(str(dxf_path))
+    texts = dxf_texts(doc)
+    record, how = find_record(store, doc, texts)
+    if record is None:
+        return {'verdict': 'unmatched', 'message_ko': '이 도면은 이 컴퓨터에서 변환한 기록이 없습니다.',
+                'message': 'This drawing was not converted on this computer (no matching record); nothing learned.'}
+    cases, summary = teach_cases(record, texts)
+    if not cases:
+        return {'verdict': 'unmatched', 'message': 'The matched conversion has no scanned page with OCR text.',
+                'message_ko': '이 변환에는 글자 인식을 한 스캔 페이지가 없습니다.'}
+    result = learn(store, cases, room_names, f'teach:{record["rid"]}', guard_cases)
+    for case in cases:
+        if case.get('fp'):
+            store.mark_style(case['fp'], taught=True)
+    return {**result, 'matched_by': how, 'record': record['rid'], 'texts': summary,
+            'seconds_total': round(time.perf_counter() - start, 3)}
+
+
+def dxf_signature(path):
+    """The "DXF hash" of evidence/DXF_HASH.md: sha256 over the model-space entities in file order (type, layer,
+    rounded geometry, text, height, rotation). Header variables (GUIDs, times) and object order are not part of it."""
+    import ezdxf
+    doc = ezdxf.readfile(str(path))
+    h = hashlib.sha256()
+    for e in doc.modelspace():
+        h.update(e.dxftype().encode())
+        h.update(e.dxf.layer.encode())
+        for k in ('start', 'end', 'center', 'insert', 'align_point', 'radius', 'start_angle', 'end_angle',
+                  'height', 'rotation', 'char_height'):
+            if e.dxf.hasattr(k):
+                v = e.dxf.get(k)
+                h.update(f'{k}={tuple(round(x, 4) for x in v) if hasattr(v, "__iter__") else round(v, 4)}'.encode())
+        if e.dxftype() == 'LWPOLYLINE':
+            h.update(repr([tuple(round(x, 4) for x in p[:2]) for p in e.get_points()]).encode())
+        if e.dxftype() == 'TEXT':
+            h.update(e.dxf.text.encode())
+        elif e.dxftype() == 'MTEXT':
+            h.update(e.text.encode())
+    return h.hexdigest()
