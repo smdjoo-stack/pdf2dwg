@@ -171,8 +171,10 @@ BUILD_ONLY = {'pyinstaller', 'pyinstaller-hooks-contrib', 'altgraph', 'macholib'
 PACKAGES = {
     'bottle': ('MIT', 'https://github.com/bottlepy/bottle'),
     'certifi': ('MPL-2.0', 'https://github.com/certifi/python-certifi'),
+    'cffi': ('MIT-0', 'https://github.com/python-cffi/cffi'),   # Windows: pythonnet -> clr-loader -> cffi
     'charset-normalizer': ('MIT', 'https://github.com/jawah/charset_normalizer'),
     'clr-loader': ('MIT', 'https://github.com/pythonnet/clr-loader'),
+    'colorama': ('BSD-3-Clause', 'https://github.com/tartley/colorama'),   # Windows: colorlog's dependency
     'colorlog': ('MIT', 'https://github.com/borntyping/python-colorlog'),
     'ezdxf': ('MIT', 'https://github.com/mozman/ezdxf'),
     'flatbuffers': ('Apache-2.0', 'https://github.com/google/flatbuffers'),
@@ -192,6 +194,7 @@ PACKAGES = {
     'proxy-tools': ('BSD-2-Clause (its metadata says MIT; the repository LICENSE.txt is BSD-2-Clause)',
                     'https://github.com/jtushman/proxy_tools'),
     'pyclipper': ('MIT', 'https://github.com/fonttools/pyclipper'),
+    'pycparser': ('BSD-3-Clause', 'https://github.com/eliben/pycparser'),   # Windows: cffi's dependency
     'pyobjc-core': ('MIT', 'https://github.com/ronaldoussoren/pyobjc'),
     'pyobjc-framework-cocoa': ('MIT', 'https://github.com/ronaldoussoren/pyobjc'),
     'pyobjc-framework-quartz': ('MIT', 'https://github.com/ronaldoussoren/pyobjc'),

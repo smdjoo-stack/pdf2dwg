@@ -28,5 +28,16 @@ for rel in UNKNOWN:  # must still be reported as missing a licence row
     got = T.classify(rel, {}, {})
     bad += got is not None
     print('ok  ' if got is None else 'FAIL', rel, '-> no row' if got is None else got)
-print(f'third-party rows: {len(CASES) + len(UNKNOWN) - bad} of {len(CASES) + len(UNKNOWN)} passed')
+# every Python package of the Windows build venv on CI (run 52412955367, pip-freeze) needs a licence row
+WIN_VENV = ('altgraph bottle certifi cffi charset-normalizer clr_loader colorama colorlog ezdxf flatbuffers fonttools idna '
+            'ImageIO lazy-loader networkx numpy omegaconf onnxruntime opencv-python packaging pefile pillow pip protobuf '
+            'proxy_tools pyclipper pycparser pyinstaller-hooks-contrib pyinstaller pyparsing pypdfium2 pythonnet pywebview '
+            'pywin32-ctypes PyYAML rapidocr requests scikit-image scipy setuptools shapely six tifffile tqdm '
+            'typing_extensions urllib3').split()
+missing = [n for n in WIN_VENV if T.norm(n) not in T.PACKAGES and T.norm(n) not in T.BUILD_ONLY]
+print('ok  ' if not missing else 'FAIL', f'Windows venv packages with a licence row: {len(WIN_VENV) - len(missing)} of {len(WIN_VENV)}',
+      missing or '')
+bad += len(missing)
+print(f'third-party rows: {len(CASES) + len(UNKNOWN) - bad} of {len(CASES) + len(UNKNOWN)} file cases passed, '
+      f'{len(missing)} packages without a row')
 sys.exit(1 if bad else 0)
