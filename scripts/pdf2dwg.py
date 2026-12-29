@@ -1288,6 +1288,18 @@ def standard_scale(ratio):
     return best if abs(ratio/best-1)<=.01 else None
 
 
+def line_ends(places,lengths,h):
+    """One place per line end. A dot, tick or arrow crosses the dimension line several times next to its extension
+    line; crossings closer than h/2 are one end, at the longest line there (or in their middle without a long one)."""
+    order=np.argsort(places)
+    places,lengths=places[order],lengths[order]
+    out=[]
+    for part in np.split(np.arange(len(places)),np.flatnonzero(np.diff(places)>.5*h)+1):
+        k=part[np.argmax(lengths[part])]
+        out.append(places[k] if lengths[k]>=2*h else (places[part[0]]+places[part[-1]])/2)
+    return np.array(out)
+
+
 def dimension_candidates(run,segments):
     """[(gap, ratio, end a, end b)]: pairs of line ends that a dimension number can label, shortest gap first."""
     value=number(run.text.strip())
@@ -1324,7 +1336,7 @@ def dimension_candidates(run,segments):
         if not touch.any():
             continue
         t=np.clip((row-va[touch])/(vb-va)[touch],0,1)
-        stops=np.unique(np.round(ua[touch]+t*(ub-ua)[touch],3))
+        stops=line_ends(ua[touch]+t*(ub-ua)[touch],length[touch],h)
         left=stops[stops<0][-12:][::-1]
         right=stops[stops>0][:12]
         for x in left:

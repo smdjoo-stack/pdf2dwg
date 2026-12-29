@@ -43,7 +43,7 @@ class Sheet:
         self.texts.append((value, x, y, size, rot))
         return font().width(value, size)
 
-    def dim(self, x, y, value, scale=None, vertical=False, inline=False):
+    def dim(self, x, y, value, scale=None, vertical=False, inline=False, mark='tick'):
         """A dimension of `value` model mm with extension lines and ticks, from x, y to the right (or upwards)."""
         length = value / (scale or self.scale)
         put = (lambda a, b: (x - b, y + a)) if vertical else (lambda a, b: (x + a, y + b))
@@ -57,7 +57,16 @@ class Sheet:
             seg(0, 0, length, 0)
         for a in (0, length):
             seg(a, -6, a, 1.5)
-            seg(a - .8, -.8, a + .8, .8)
+            if mark == 'tick':
+                seg(a - .8, -.8, a + .8, .8)
+            elif mark in ('dot', 'small dot'):        # a filled dot, plotted as many short lines
+                r = .8 if mark == 'dot' else .3
+                ring = [(a + r * math.cos(k * math.pi / 12), r * math.sin(k * math.pi / 12)) for k in range(25)]
+                for p, q in zip(ring, ring[1:]):
+                    seg(*p, *q)
+            else:
+                tip = 2.5 if a == 0 else -2.5
+                seg(a, 0, a + tip, .4); seg(a + tip, .4, a + tip, -.4); seg(a + tip, -.4, a, 0)
         self.text(label, *put((length - wide) / 2, -1.2 if inline else .8), 3.5, 90 if vertical else 0)
         return length
 
@@ -131,14 +140,14 @@ def lengths(msp):
     return [e.dxf.start.distance(e.dxf.end) for e in msp.query('LINE')]
 
 
-def plan(scale=100, **size):
+def plan(scale=100, mark='tick', **size):
     """A small plan with a chain of dimensions, a total and one vertical dimension."""
     s = Sheet(scale=scale, **size)
     x = 40
     for value in (4200, 2400, 3600):
-        x += s.dim(x, 60, value)
-    s.dim(40, 50, 10200)
-    s.dim(30, 70, 6000, vertical=True)
+        x += s.dim(x, 60, value, mark=mark)
+    s.dim(40, 50, 10200, mark=mark)
+    s.dim(30, 70, 6000, vertical=True, mark=mark)
     s.box(40, 70, 40 + 10200 / scale, 70 + 6000 / scale)
     s.text('침실', 50, 90)
     s.text('거실', 80, 90)
@@ -153,6 +162,12 @@ class Scale(unittest.TestCase):
             self.assertEqual((page['scale_source'], page['scale_ratio'], page['scale_standard']), ('dimensions', scale, scale))
             self.assertEqual(sorted(d['value'] for d in page['scale_dimensions']), [2400, 3600, 4200, 6000, 10200])
             self.assertTrue(any(abs(n - 10200) < 1 for n in lengths(msp)))
+
+    def test_dots_and_arrows_at_the_line_ends(self):
+        for mark in ('dot', 'small dot', 'arrow'):
+            page = convert(plan(150, mark))[0]
+            self.assertEqual((page['scale_source'], page['scale_ratio'], len(page['scale_dimensions'])), ('dimensions', 150, 5))
+            self.assertAlmostEqual(page['scale_measured'], 150, delta=.05)
 
     def test_number_inside_the_line_and_on_a_rotated_page(self):
         s = Sheet()
