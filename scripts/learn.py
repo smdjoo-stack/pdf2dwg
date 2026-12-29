@@ -604,6 +604,7 @@ def build_state(cases, room_names, source):
             if layer != 'DIM_TEXT':
                 X.append(features([words[i]])[0])
                 y.append(0. if k in pairs else 1.)
+    real_words = set(room_names) | {t['t'].strip() for case in cases for t in case['truths']}
     rules = {}
     for value in sorted(votes):
         ranked = sorted(votes[value].items(), key=lambda kv: (-kv[1], kv[0]))
@@ -612,6 +613,8 @@ def build_state(cases, room_names, source):
             continue                                 # two truths for one reading: no rule
         if correct.get(value):
             continue                                 # the same reading was also seen correct: suspended
+        if value in real_words:
+            continue                                 # a real word (room name, or a true text elsewhere) is never rewritten
         if 'teach' not in kinds[(value, truth)] and count < SELFCHECK_RULE_SUPPORT:
             continue
         if distance(value, truth) > RULE_MAX_DISTANCE * max(len(jamo(value)), len(jamo(truth))):

@@ -208,10 +208,15 @@ class ApplyTests(Base):
         # RapidOCR at .85 is below its threshold (.90), Tesseract at .85 is not below its own (.70)
         self.assertEqual([w['t'] for w in out], ['방화문 설치', '실외기실', '실회지실', '실회지실'])
 
-    def test_rule_suspended_when_also_seen_correct(self):
-        cases = [case('c1', [('현관', '현관', 0, 0)]), case('c2', [('현관', '현간', 0, 0)])]
+    def test_real_words_are_never_rewritten_by_a_rule(self):
+        # S3 harness run 3: a wrong teach turned 가족실 (read right, known from an earlier truth) into 가족신
+        cases = [case('c1', [(None, '가족실', 0, 0)]), case('c2', [('가족실', '가족신', 0, 0), ('식당', '식단', 300, 0)])]
         self.assertEqual(L.build_state(cases, ROOMS, 'x')['rules'], {})
-        self.assertEqual(L.build_state(cases[1:], ROOMS, 'x')['rules'], {'현관': '현간'})
+
+    def test_rule_suspended_when_also_seen_correct(self):
+        cases = [case('c1', [('팬트리', '팬트리', 0, 0)]), case('c2', [('팬트리', '팬트러', 0, 0)])]
+        self.assertEqual(L.build_state(cases, ROOMS, 'x')['rules'], {})
+        self.assertEqual(L.build_state(cases[1:], ROOMS, 'x')['rules'], {'팬트리': '팬트러'})
         far = [case('c3', [('현관', '전실', 0, 0)])]       # far from what was read: a pairing slip, no rule
         self.assertEqual(L.build_state(far, ROOMS, 'x')['rules'], {})
 
@@ -227,7 +232,8 @@ class GuardTests(Base):
         result = L.learn(store, [good], ROOMS, 'teach:a', self.guard_cases())
         self.assertEqual(result['verdict'], 'accepted', result)
         self.assertEqual(store.active()['rules'], {'연관': '현관'})
-        wrong = case('teach-b', [('주방', '주차', 100, 100), ('거실', None, 400, 100)])
+        wrong = case('teach-b', [('연관', '연괌', 100, 100), ('연관', '연괌', 100, 400), ('주방', '주차', 400, 100),
+                                 ('거실', None, 700, 100)])
         before = store.active()
         result = L.learn(store, [wrong], ROOMS, 'teach:b', self.guard_cases())
         self.assertEqual(result['verdict'], 'rejected', result)
