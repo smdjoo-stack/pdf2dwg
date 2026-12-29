@@ -1191,16 +1191,8 @@ def ink_box(gray,x,y,w,h):
     return x+int(xs.min()),y+int(ys.min()),int(xs.max()-xs.min()+1),int(ys.max()-ys.min()+1)
 
 
-SMALL_TEXT_MM=3.5  # text lines up to this height on paper (ISO 3098 / KS A 0107 label sizes 2.5 and 3.5 mm) are read
-                   # without RapidOCR's angle classifier (learn-1229 P1 try 2, value fixed before the bench run)
-
-
-def rapid_words(gray,dpi=None):
-    """Words from RapidOCR on overlapping tiles at full resolution; tall boxes are re-read turned 90 degrees.
-    The tiles are read without the angle classifier: on small labels it turned the text 180 degrees (공부방 read as 운;
-    learn-1229 evidence/A2/cls_check.txt). A horizontal line taller than SMALL_TEXT_MM is read again with the
-    classifier, as before, so larger text keeps the earlier reading (height = ink height of the line). Without dpi
-    every line counts as small."""
+def rapid_words(gray):
+    """Words from RapidOCR on overlapping tiles at full resolution; tall boxes are re-read turned 90 degrees."""
     engine=rapid_engine()
     h,w=gray.shape
     tap=detector_tap(engine)
@@ -1214,6 +1206,8 @@ def rapid_words(gray,dpi=None):
             tile=gray[y0:y0+size,x0:x0+size]
             if tile.size==0 or tile.min()>200:
                 continue
+            # No angle classifier: on small labels it turned the text 180 degrees (공부방 read as 운); tall boxes are
+            # turned 90 degrees below by our own re-read. Measured: learn-1229 evidence/A2/cls_check.txt.
             result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=False,use_rec=True,text_score=0.)
             if tap is not None:
                 pred=np.asarray(tap.last[0] if isinstance(tap.last,(list,tuple)) else tap.last)
@@ -1228,14 +1222,6 @@ def rapid_words(gray,dpi=None):
                 box=np.asarray(box,float)
                 bx0,by0=box.min(0); bx1,by1=box.max(0)
                 bw,bh=bx1-bx0,by1-by0
-                if dpi and not (bh>1.3*bw and bh>12) and ink_box(gray,int(round(bx0))+x0,int(round(by0))+y0,
-                                                                 int(round(bw)),int(round(bh)))[3]*25.4/dpi>SMALL_TEXT_MM:
-                    # a larger horizontal line (character height from the ink; the detector box is about 1.8 x the
-                    # text height): read with the angle classifier, as before
-                    cx0,cy0=max(0,int(round(bx0))+x0-3),max(0,int(round(by0))+y0-3)
-                    crop=gray[cy0:int(round(by1))+y0+3,cx0:int(round(bx1))+x0+3]
-                    read=engine(cv2.cvtColor(crop,cv2.COLOR_GRAY2BGR),use_det=False,use_cls=True,use_rec=True)
-                    text,score=(read.txts[0],float(read.scores[0])) if read.txts else ('',0.)
                 if score<.5:
                     continue   # the recogniser is unsure: no word (as before; text_score 0 keeps the box for the map tap)
                 th,tw=tile.shape
@@ -1370,7 +1356,7 @@ def standalone_words(words):
     return alone
 
 
-def read_labels(gray,job,lang,tessdata,engine='tesseract',dpi=None):
+def read_labels(gray,job,lang,tessdata,engine='tesseract'):
     """engine: 'tesseract', 'rapid', or 'both' (RapidOCR first; Tesseract words are added only where RapidOCR found
     nothing, because the detector misses some small figures that Tesseract reads)."""
     OCR_STATS.clear()
@@ -1383,7 +1369,7 @@ def read_labels(gray,job,lang,tessdata,engine='tesseract',dpi=None):
                          text_probability)
         return kept
     unique=[]
-    for word in sorted(rapid_words(gray,dpi),key=lambda item:item.confidence,reverse=True):
+    for word in sorted(rapid_words(gray),key=lambda item:item.confidence,reverse=True):
         x,y,w,h=word.box
         if any(word.vertical==other.vertical and abs(x+w/2-(a+c/2))<min(w,c)*.35 and
                abs(y+h/2-(b+d/2))<min(h,d)*.35 for other in unique for a,b,c,d in [other.box]):
@@ -1673,7 +1659,7 @@ def mark_parallel_edges(paths,sx,sy):
 def raster_page(msp,gray,dpi,args,x_offset,job):
     gray,angle=deskew(gray)
     progress(args._pct(.15),'ocr',*args._page)
-    words=[] if args.no_ocr else read_labels(gray,job,args.lang,args.tessdata,args.ocr_engine_resolved,dpi)
+    words=[] if args.no_ocr else read_labels(gray,job,args.lang,args.tessdata,args.ocr_engine_resolved)
     fallback=25.4/dpi*(args.paper_scale or 100)
     if args.mm_per_pixel:
         sx=sy=args.mm_per_pixel
@@ -2238,7 +2224,7 @@ def self_check(args,store,learn):
                     try:
                         folder=Path(tmp)/f'p{i+1}-{n}'
                         folder.mkdir()
-                        words=read_labels(gray,folder,args.lang,tessdata,engine,dpi)
+                        words=read_labels(gray,folder,args.lang,tessdata,engine)
                     finally:
                         LEARN[0]=None
                     k=dpi/72
