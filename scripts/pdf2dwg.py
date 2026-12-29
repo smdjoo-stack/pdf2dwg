@@ -1305,15 +1305,22 @@ def dimension_candidates(run,segments):
     value=number(run.text.strip())
     if value is None or run.start is None or run.end is None or not len(segments):
         return []
-    u,up=text_axes(run.rotation)
+    along,up=text_axes(run.rotation)
     h=CAP*run.size
     centre=(np.array(run.start)+run.end)/2+up*h/2
-    half=float(np.dot(np.subtract(run.end,run.start),u))/2
+    half=float(np.dot(np.subtract(run.end,run.start),along))/2
+    # The usual text runs along its line; some styles write every number horizontally, beside a vertical line.
+    return sorted(line_candidates(value,centre,along,up,half,h/2,h,segments)
+                  +line_candidates(value,centre,up,along,h/2,half,h,segments))
+
+
+def line_candidates(value,centre,u,across,half,reach,h,segments):
+    """Candidates on lines in direction u; the text covers +-half along the line and +-reach across it."""
     a,b=segments[:,:2]-centre,segments[:,2:]-centre
-    ua,va,ub,vb=a@u,a@up,b@u,b@up
+    ua,va,ub,vb=a@u,a@across,b@u,b@across
     length=np.hypot(ub-ua,vb-va)
     slope=np.abs(vb-va)/np.maximum(length,1e-12)
-    flat=(length>1e-6)&(slope<=math.sin(math.radians(1)))&(np.abs(va+vb)/2<=2*h)
+    flat=(length>1e-6)&(slope<=math.sin(math.radians(1)))&(np.abs(va+vb)/2<=reach+1.5*h)
     cross=(length>1e-6)&(slope>=math.sin(math.radians(15)))
     rows=[]
     for v in np.sort((va+vb)[flat]/2):
@@ -1323,7 +1330,7 @@ def dimension_candidates(run,segments):
     for row in rows:
         mine=flat&(np.abs((va+vb)/2-row)<=.15*h)
         parts=sorted(zip(np.minimum(ua,ub)[mine].tolist(),np.maximum(ua,ub)[mine].tolist()))
-        if abs(row)<h:                         # the text sits in the line: its own place may be a break
+        if abs(row)<reach+.5*h:                # the text sits in the line: its own place may be a break
             parts=sorted(parts+[(-half-h,half+h)])
         cover=[]
         for lo,hi in parts:
@@ -1337,19 +1344,17 @@ def dimension_candidates(run,segments):
             continue
         t=np.clip((row-va[touch])/(vb-va)[touch],0,1)
         stops=line_ends(ua[touch]+t*(ub-ua)[touch],length[touch],h)
-        left=stops[stops<0][-12:][::-1]
-        right=stops[stops>0][:12]
-        for x in left:
-            for y in right:
+        for x in stops[stops<0][-12:][::-1]:
+            for y in stops[stops>0][:12]:
                 gap=float(y-x)
                 if gap<h or abs(x+y)/2>max(.5*h,.05*gap):
                     continue
                 drawn=sum(max(0.,min(hi,y)-max(lo,x)) for lo,hi in cover)
                 if drawn<.9*gap:
                     continue
-                ends=[tuple(np.round(centre+u*q+up*row,1).tolist()) for q in (x,y)]
+                ends=[tuple(np.round(centre+u*q+across*row,1).tolist()) for q in (x,y)]
                 found.append((gap,value/(gap*POINT_MM),*ends))
-    return sorted(found)
+    return found
 
 
 SCALE_TEXT=re.compile(r'(?<![\d/:.])1\s*[/:]\s*([\d,]+)(?![\d/:.])')
@@ -1394,7 +1399,7 @@ def measure_scale(runs,segments):
             best=(support,math.sqrt(flat[lo][0]*flat[hi][0]))
     if best[0]<2:
         return give_up('no_dimensions','the scale could not be measured from the dimensions')
-    used,others,lines=[],[],set()
+    used,others,lines,against=[],[],set(),0
     for k,value,found in candidates:
         mine=[c for c in found if abs(c[1]/best[1]-1)<=.0051]
         if mine:
@@ -1404,6 +1409,7 @@ def measure_scale(runs,segments):
                 lines.add(ends)
                 used.append((value,pick[0]*POINT_MM,pick[1]))
         elif found:
+            against+=1
             other=standard_scale(found[0][1])
             if other:
                 others.append(other)
@@ -1416,7 +1422,7 @@ def measure_scale(runs,segments):
     facts['scale_dimensions']=[{'value':v,'paper_mm':round(g,3),'ratio':round(r,3)} for v,g,r in used]
     if standard is None:
         return give_up('not_standard',f'the dimensions measure 1:{measured:.4g}, which is not a usual drawing scale')
-    if any(others.count(o)>=2 and o!=standard for o in others) or len(others)*4>len(used):
+    if any(others.count(o)>=2 and o!=standard for o in others) or against*4>len(used):
         facts['scale_other_dimensions']=sorted(set(others))
         return give_up('dimensions_disagree','the dimensions do not agree on one scale')
     if printed and standard not in printed:

@@ -184,6 +184,16 @@ class Scale(unittest.TestCase):
         self.assertEqual((page['scale_ratio'], page['turned_degrees']), (100, 90))
         self.assertTrue(all(abs(e.dxf.rotation) < .1 for e in msp.query('TEXT') if e.dxf.text == '침실'))
 
+    def test_horizontal_numbers_beside_vertical_lines(self):
+        s = Sheet()
+        s.dim(40, 40, 9600)
+        for x, value in ((30, 7200), (150, 6800)):
+            s.dim(x, 60, value, vertical=True)
+            s.texts.pop()
+            s.text(str(value), x + 1.5, 60 + value / 200 - 1.2)
+        page = convert(s)[0]
+        self.assertEqual((page['scale_source'], page['scale_ratio'], len(page['scale_dimensions'])), ('dimensions', 100, 3))
+
     def test_equal_chain_takes_the_nearest_ends(self):
         s = Sheet(scale=150)
         x = 30
@@ -222,6 +232,13 @@ class Scale(unittest.TestCase):
         page, warnings, _, code = convert(s)
         self.assertEqual((code, page['scale_source'], page['scale_reason']), (0, 'paper', 'dimensions_disagree'))
         self.assertEqual(len(warnings), 1)
+
+    def test_two_agree_by_chance_among_others(self):
+        s = Sheet()                                               # numbers that do not fit their lines, two fit 1:100
+        for k, (length, value) in enumerate(((42, 4200), (30, 3000), (36, 6111), (24, 1717), (50, 7307))):
+            s.dim(40, 40 + 15 * k, value, scale=value / length)
+        page, warnings, _, _ = convert(s)
+        self.assertEqual((page['scale_source'], page['scale_reason'], len(warnings)), ('paper', 'dimensions_disagree', 1))
 
     def test_printed_scale_only_checks(self):
         s = plan(150)                                             # printed on A3, the title block names both sheets
