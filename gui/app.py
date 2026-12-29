@@ -10,8 +10,8 @@ from pathlib import Path
 import sys
 
 
-def engine_main(argv):
-    """The packaged app converting one file in a child process: pdf2dwg --engine <converter arguments>."""
+def utf8_streams():
+    """Standard output and error as UTF-8 (the engine's result line and the self-test lines carry Korean paths)."""
     for name, fd in (('stdout', 1), ('stderr', 2)):
         if getattr(sys, name) is None:   # a windowed executable can start without standard streams
             try:
@@ -22,6 +22,11 @@ def engine_main(argv):
             # redirected to a file or pipe, Windows uses the ANSI code page (cp1252 ...): printing a Korean path then
             # fails after the files are written ('charmap' codec ... exit 1). The window reads this output as UTF-8.
             getattr(sys, name).reconfigure(encoding='utf-8', errors='replace')
+
+
+def engine_main(argv):
+    """The packaged app converting one file in a child process: pdf2dwg --engine <converter arguments>."""
+    utf8_streams()
     import pdf2dwg
     code = pdf2dwg.launch(argv)
     if code is not None:
@@ -182,6 +187,7 @@ def selftest(window, api, spec):
     import threading
     import time
     pdf, out_dir, pause = (spec.split('|') + ['', ''])[:3]
+    utf8_streams()          # the result lines name a Korean path; a redirected stdout on Windows is not UTF-8
     pause = float(pause or 0)
 
     def run():

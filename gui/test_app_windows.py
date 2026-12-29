@@ -49,6 +49,15 @@ with tempfile.TemporaryDirectory() as tmp:
         result = {}
     check('결과' in str(result.get('dxf')), f"result line is UTF-8 JSON naming the Korean folder: {last[0][:120]!r}")
 
+# 1b. the self-test prints its result lines (Korean paths) through the same UTF-8 streams
+probe = ('import sys; sys.argv = ["app"]; sys.path.insert(0, sys.argv[0]); import app; app.utf8_streams(); '
+         'print("SELFTEST_RESULT 도면 예시 결과"); src = open(app.__file__, encoding="utf-8").read(); '
+         'body = src[src.index("def selftest("):src.index("def run():")]; sys.exit(0 if "utf8_streams()" in body else 3)')
+done = subprocess.run([sys.executable, '-c', probe.replace('sys.argv[0]', repr(str(GUI)))], capture_output=True,
+                      env={**os.environ, 'PYTHONIOENCODING': 'cp1252', 'PYTHONUTF8': '0'})
+check(done.returncode == 0 and '도면 예시 결과' in done.stdout.decode('utf-8', 'replace'),
+      f'self-test lines print as UTF-8 with a cp1252 stdout, and selftest() sets the streams (exit {done.returncode})')
+
 # 2. the JS API must not expose the window (pywebview's walk: public, non-callable objects with __module__)
 import app  # noqa: E402
 
