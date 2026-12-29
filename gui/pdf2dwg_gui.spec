@@ -12,13 +12,15 @@ MODELS = ROOT / 'build' / 'rapidocr-models'
 datas = [(str(ROOT / 'gui' / 'ui' / 'index.html'), 'ui'),
          (str(ROOT / 'LICENSE'), '.'), (str(ROOT / 'THIRD_PARTY.md'), '.'),
          # the converter's own source: its report records the source's SHA-256 (environment facts)
-         (str(ROOT / 'scripts' / 'pdf2dwg.py'), '.')]
+         (str(ROOT / 'scripts' / 'pdf2dwg.py'), '.'),
+         # learning: the module (imported by pdf2dwg only when it is used) and the drawings its guard replays
+         (str(ROOT / 'scripts' / 'learn.py'), '.'), (str(ROOT / 'learn' / 'guard_set.json'), 'learn')]
 datas += [(str(p), 'rapidocr-models') for p in sorted(MODELS.glob('*.onnx'))]
 # Tesseract is NOT listed here: PyInstaller would relink its libraries to other packages' copies. build_app.py copies
 # build/tesseract/ (already relocated and signed by gui/tesseract_bundle.py) into the finished app instead.
 datas += collect_data_files('rapidocr')            # its YAML configs and dictionaries
 datas += collect_data_files('ezdxf')
-hidden = ['pdf2dwg', 'engine'] + collect_submodules('rapidocr') + collect_submodules('skimage.morphology')
+hidden = ['pdf2dwg', 'learn', 'engine'] + collect_submodules('rapidocr') + collect_submodules('skimage.morphology')
 
 a = Analysis([str(ROOT / 'gui' / 'app.py')], pathex=[str(ROOT / 'scripts'), str(ROOT / 'gui')], datas=datas,
              hiddenimports=hidden, excludes=['tkinter', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'matplotlib',

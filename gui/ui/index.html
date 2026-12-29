@@ -90,6 +90,28 @@
   .actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   .primary { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
   .primary:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .learn { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; font-size: 14px; color: var(--muted); }
+  .learn p { margin: 0; }
+  .learn .say { color: var(--ink); margin-top: 6px; }
+  .link { font: inherit; border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer;
+          text-decoration: underline; text-underline-offset: 2px; }
+  .link:focus-visible, .check input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .changes { list-style: none; margin: 8px 0 0; padding: 8px 12px; max-height: 190px; overflow: auto; font-size: 13.5px;
+             border: 1px solid var(--line); border-radius: 3px; background: var(--card); color: var(--ink); }
+  .changes li { padding: 2px 0; }
+  .changes .head { color: var(--muted); font-size: 12.5px; padding-top: 6px; }
+  #learnSet { align-self: start; padding-top: 2px; }
+  #learnSet + div .hint { margin: 2px 0 10px; }
+  .check { display: inline-flex; gap: 8px; align-items: center; color: var(--ink) !important; margin: 0 !important; }
+  .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn:disabled:hover { border-color: var(--line); }
+  .btn.danger { color: var(--bad); }
+  .say:empty { display: none; }
+  .say b { font-weight: 600; }
+  .say small { display: block; color: var(--muted); font-size: 12.5px; }
+  #learnMsg { font-size: 14px; margin-top: 10px; }
+  #learnCount { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
   a { color: var(--accent); cursor: pointer; text-underline-offset: 2px; }
   [hidden] { display: none !important; }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -163,6 +185,23 @@
         <option value="1" data-t="formatBoth"></option>
         <option value="0" data-t="formatDxf"></option>
       </select>
+
+      <label id="learnSet" for="learnOn" data-t="learn"></label>
+      <div>
+        <label class="check"><input type="checkbox" id="learnOn" checked><span data-t="learnOn"></span></label>
+        <div class="hint" data-t="learnHint"></div>
+        <p id="learnCount"></p>
+        <div class="row">
+          <button class="btn" id="learnTeach" data-t="teach"></button>
+          <button class="btn" id="learnRules" data-t="viewRules" aria-expanded="false"></button>
+          <button class="btn" id="learnUndo" data-t="undoLearn"></button>
+          <button class="btn" id="learnExport" data-t="exportRules"></button>
+          <button class="btn" id="learnImport" data-t="importRules"></button>
+          <button class="btn danger" id="learnReset" data-t="resetLearn"></button>
+        </div>
+        <div class="say" id="learnMsg" aria-live="polite"></div>
+        <ul class="changes" id="ruleList" tabindex="0" hidden></ul>
+      </div>
     </div>
   </details>
 
@@ -179,7 +218,10 @@
     <p id="resBody"></p>
     <div id="resNotes"></div>
     <div class="actions" id="resActions"></div>
+    <div class="learn" id="resLearn" hidden></div>
   </section>
+
+  <section class="card" id="teachBox" hidden aria-live="polite"><div class="say" id="teachMsg"></div></section>
 
   <footer data-t="footer"></footer>
 </main>
@@ -202,6 +244,33 @@ const T = {
     dwgMissing: 'DWG 변환 프로그램이 없어 DXF로만 저장했습니다. DXF는 AutoCAD에서 그대로 열립니다. DWG도 만들려면 무료 <a data-url="oda">ODA File Converter</a>를 설치한 뒤 다시 변환하세요.',
     scaleAssumed: '축척을 재지 못해 1:100으로 가정했습니다. CAD에서 길이를 아는 두 점으로 크기를 맞춘 뒤 사용하세요.',
     starting: '준비 중',
+    learn: '학습', learnOn: '쓰면서 배우기 (권장)',
+    learnHint: '고친 도면을 넣어 주시거나 새로운 모양의 도면을 만나면 배웁니다. 배운 내용은 이 컴퓨터에만 저장합니다.',
+    teach: '고친 도면으로 가르치기', viewRules: '배운 규칙 보기', undoLearn: '마지막 학습 되돌리기',
+    exportRules: '규칙 내보내기…', importRules: '규칙 가져오기…', resetLearn: '배운 내용 모두 지우기',
+    learnCount: (s) => `지금까지 배운 규칙 ${s.rules || 0}개, 낱말 ${s.vocab || 0}개`, learnReading: '배운 내용을 확인하는 중입니다',
+    learnApplied: (n) => n ? `이번 변환에 ${n}개를 적용했습니다` : '이번 변환에 적용한 것은 없습니다',
+    show: '보기', hide: '닫기', removed: '지움 (글자가 아님)', restored: '되살림',
+    learnedNow: '방금 이 도면의 글자를 보고 새로 배웠습니다.', working: '확인하는 중입니다…',
+    learnBroken: '배운 내용을 읽지 못했습니다. 변환은 그대로 하실 수 있습니다.',
+    learnBrokenMore: '계속 이렇게 나오면 고급 설정의 [배운 내용 모두 지우기]로 새로 시작해 주세요.',
+    learnFailed: '이번 요청을 처리하지 못했습니다. 변환에는 영향이 없습니다.', engineSays: '프로그램 메시지: ',
+    teachAccepted: '고쳐 주신 내용을 배웠습니다.', teachKept: '고쳐 주신 내용을 받아 두었습니다. 새 규칙은 아직 없고, 다음에 배울 때 함께 씁니다.',
+    teachRejected: '이번 내용은 배우지 않았습니다. 지금까지 배운 내용은 그대로입니다.', teachUnusable: '이 파일로는 배울 수 없습니다.',
+    added: (a) => `규칙 ${a.rules}개, 낱말 ${a.vocab}개가 늘었습니다.`, answered: '프로그램이 다음과 같이 답했습니다.',
+    importAccepted: '규칙을 가져왔습니다.', importRejected: '이 규칙 파일은 가져오지 않았습니다. 지금까지 배운 내용은 그대로입니다.',
+    edits: (e) => `고친 글자 ${e.changed || 0}곳, 지운 글자 ${e.deleted || 0}곳, 새로 넣은 글자 ${e.added || 0}곳을 확인했습니다.`,
+    why: {   // the converter's reason_code; a code that is not listed shows only the converter's own reason
+      worse_somewhere: '적용하면 다른 도면의 글자가 더 틀리게 되어 적용하지 않았습니다.',
+      contradicts_known_words: '이미 맞는 것으로 확인된 낱말을 다른 말로 바꾸는 내용이 들어 있습니다. 맞는 파일인지 확인해 주세요.',
+      guard_set_missing: '배운 내용을 검사하는 파일이 없습니다. 프로그램을 다시 설치해 주세요.',
+      pack_unreadable: '파일을 읽지 못했습니다. 이 프로그램에서 내보낸 규칙 파일인지 확인해 주세요.',
+      pack_unknown_version: '이 프로그램이 아는 규칙 파일이 아닙니다.',
+      pack_malformed: '규칙 파일의 내용이 올바르지 않습니다.',
+    },
+    undone: '마지막 학습을 되돌렸습니다.', nothingToUndo: '되돌릴 학습이 없습니다.', wasReset: '배운 내용을 모두 지웠습니다.',
+    noRules: '아직 배운 규칙이 없습니다.', exported: (r) => `규칙 ${r.rules}개, 낱말 ${r.vocab}개를 저장했습니다. 도면은 들어 있지 않습니다.`,
+    rulesHead: '바꿔 쓰는 규칙', vocabHead: '배운 낱말', filterRow: '글자가 아닌 것을 걸러 내는 기준도 배웠습니다.',
   },
   en: {
     title: 'PDF → DWG', subtitle: 'Turns drawing PDFs and scans into DWG files you can edit in CAD',
@@ -219,10 +288,40 @@ const T = {
     dwgMissing: 'No DWG converter was found, so only the DXF was saved. AutoCAD opens DXF directly. To get DWG too, install the free <a data-url="oda">ODA File Converter</a> and convert again.',
     scaleAssumed: 'The scale could not be measured, so 1:100 was assumed. Fix the size in CAD with two points of known distance.',
     starting: 'Starting',
+    learn: 'Learning', learnOn: 'Learn while in use (recommended)',
+    learnHint: 'It learns when you give back a corrected drawing or when it meets a new style of drawing. What it learns stays on this computer.',
+    teach: 'Teach with a corrected drawing', viewRules: 'View learned rules', undoLearn: 'Undo the last learning',
+    exportRules: 'Export rules…', importRules: 'Import rules…', resetLearn: 'Delete everything learned',
+    learnCount: (s) => `Learned so far: ${s.rules || 0} rule(s), ${s.vocab || 0} word(s)`, learnReading: 'Checking what was learned',
+    learnApplied: (n) => n ? `${n} applied in this conversion` : 'none applied in this conversion',
+    show: 'Show', hide: 'Hide', removed: 'removed (not text)', restored: 'restored',
+    learnedNow: 'It has just learned from the text of this drawing.', working: 'Checking…',
+    learnBroken: 'What was learned could not be read. You can still convert as usual.',
+    learnBrokenMore: 'If this keeps appearing, start again with [Delete everything learned] in the advanced settings.',
+    learnFailed: 'This request could not be completed. Conversion is not affected.', engineSays: 'Program message: ',
+    teachAccepted: 'It has learned from your corrections.', teachKept: 'Your corrections were kept. They make no new rule yet and will be used the next time it learns.',
+    teachRejected: 'Nothing was learned from this file. What was learned before is unchanged.', teachUnusable: 'This file cannot be used for teaching.',
+    added: (a) => `${a.rules} rule(s) and ${a.vocab} word(s) were added.`, answered: 'The program answered as follows.',
+    importAccepted: 'The rules were imported.', importRejected: 'This rules file was not imported. What was learned before is unchanged.',
+    edits: (e) => `Found ${e.changed || 0} changed, ${e.deleted || 0} deleted and ${e.added || 0} added text(s).`,
+    why: {
+      worse_somewhere: 'It would make the text of other drawings worse, so it was not applied.',
+      contradicts_known_words: 'It rewrites words that are known to be right. Please check that this is the right file.',
+      guard_set_missing: 'The file used to check what is learned is missing. Please install the program again.',
+      pack_unreadable: 'The file could not be read. Please check that it is a rules file exported by this program.',
+      pack_unknown_version: 'This is not a rules file that this program knows.',
+      pack_malformed: 'The content of the rules file is not valid.',
+    },
+    undone: 'The last learning was undone.', nothingToUndo: 'There is no learning to undo.', wasReset: 'Everything learned was deleted.',
+    noRules: 'No rules have been learned yet.', exported: (r) => `${r.rules} rule(s) and ${r.vocab} word(s) were saved. The file holds no drawings.`,
+    rulesHead: 'Replacements', vocabHead: 'Learned words', filterRow: 'It has also learned how to leave out marks that are not text.',
   },
 };
+const CAD = /\.(dxf|dwg)$/i;
 const EXT = /\.(pdf|png|jpe?g|tiff?|bmp)$/i;
 let lang = 'ko', file = null, outDir = null, busy = false, last = null;
+// learning: on/off and the converter's --learn-status; the last message (as data, so a language change re-words it)
+let learn = { on: true, status: null }, learnBusy = false, said = null, rules = null, showApplied = false, learnedNow = false;
 const $ = (id) => document.getElementById(id);
 const api = () => window.pywebview.api;
 
@@ -237,18 +336,20 @@ function applyLang() {
   $('lang-en').setAttribute('aria-pressed', lang === 'en');
   if (outDir) $('outDir').textContent = outDir;
   if (last) showResult(last);
+  drawLearning();
 }
 function setLang(l) { lang = l; applyLang(); api().set_lang(l); }
 
 function setFile(path) {
   if (busy) return;
+  if (CAD.test(path) && learn.on) { teach('teachMsg', path); return; }     // a corrected drawing given back
   if (!EXT.test(path)) { showResult({ ok: false, title: t('unsupported'), detail: '' }); return; }
   file = path;
   $('fileName').textContent = path.split(/[\\/]/).pop();
   $('drop').classList.add('has-file');
   $('dropEmpty').hidden = true; $('dropFile').hidden = false;
   $('convert').disabled = false;
-  $('result').hidden = true; last = null;
+  $('result').hidden = true; last = null; clearSaid();
 }
 
 function options() {
@@ -259,7 +360,7 @@ function options() {
 
 function convert() {
   if (!file || busy) return;
-  busy = true; last = null;
+  busy = true; last = null; showApplied = learnedNow = false; clearSaid();
   $('convert').disabled = true; $('result').hidden = true; $('progress').hidden = false;
   onProgress(1, t('starting'));
   api().convert(file, options());
@@ -281,6 +382,7 @@ function onDone(r) {
   busy = false; last = r;
   $('progress').hidden = true; $('convert').disabled = !file;
   showResult(r);
+  if (r.learning) refreshLearning();
 }
 
 function showResult(r) {
@@ -307,7 +409,144 @@ function showResult(r) {
     }
     if (file && !r.cancelled && r.title !== t('unsupported')) actions.appendChild(button(t('retry'), convert));
   }
+  $('resLearn').hidden = !(r.ok && r.learning);
+  if (r.ok && r.learning) drawResultLearning(r, notes, actions);
   notes.querySelectorAll('a[data-url]').forEach((a) => a.onclick = () => api().open_url(a.dataset.url));
+}
+
+function add(parent, tag, text, cls) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;      // text read from drawings is never put in as HTML
+  parent.appendChild(el); return el;
+}
+
+function changeText(before, after) {
+  if (after === null || after === undefined || after === '') return `${before} → ${t('removed')}`;
+  return before ? `${before} → ${after}` : `${after} (${t('restored')})`;
+}
+
+// The notice asks for a corrected drawing: it goes once one was given back and taken.
+function taughtNow() {
+  const r = said && said.kind === 'teach' && said.data && said.data.result;
+  return !!r && ['accepted', 'kept'].includes(r.code || r.verdict);
+}
+
+function drawResultLearning(r, notes, actions) {
+  const box = $('resLearn'), l = r.learning;
+  box.innerHTML = '';
+  if (!l.available) {
+    add(box, 'p', t('learnBroken')); add(box, 'p', t('learnBrokenMore'));
+    return;
+  }
+  if (l.notice && learn.on && !taughtNow()) add(notes, 'div', l.notice[lang] || l.notice.ko || l.notice.en || '', 'note');
+  const s = learn.status, line = add(box, 'p');
+  line.append((s && !s.error ? t('learnCount')(s) : t('learn')) + ' · ' + t('learnApplied')(l.applied.length) + ' ');
+  if (l.applied.length) {
+    const b = add(line, 'button', t(showApplied ? 'hide' : 'show'), 'link');
+    b.setAttribute('aria-expanded', showApplied);
+    b.onclick = () => { showApplied = !showApplied; showResult(r); $('resLearn').querySelector('.link').focus(); };
+    if (showApplied) {
+      const list = add(box, 'ul', undefined, 'changes'); list.tabIndex = 0;
+      for (const a of l.applied) add(list, 'li', changeText(a.before, a.after));
+    }
+  }
+  if (learnedNow) add(box, 'p', t('learnedNow'), 'say');
+  // Only scanned pages are read by OCR, so only they can be corrected and taught.
+  if (learn.on && r.mode && r.mode.includes('raster')) {
+    const b = button(t('teach'), () => teach('teachMsg', null, r.dwg || r.dxf));
+    b.disabled = learnBusy; actions.appendChild(b);
+  }
+}
+
+function drawLearning() {
+  const s = learn.status;
+  $('learnOn').checked = learn.on;
+  $('learnCount').textContent = !s ? t('learnReading') : s.error ? t('learnBroken') + ' ' + t('learnBrokenMore') : t('learnCount')(s);
+  for (const id of ['learnOn', 'learnRules', 'learnUndo', 'learnExport', 'learnReset']) $(id).disabled = learnBusy;
+  for (const id of ['learnTeach', 'learnImport']) $(id).disabled = learnBusy || !learn.on;
+  $('learnRules').setAttribute('aria-expanded', !!rules);
+  $('learnRules').textContent = rules ? t('hide') : t('viewRules');
+  const list = $('ruleList');
+  list.hidden = !rules; list.innerHTML = '';
+  if (rules) {
+    if (rules.rules.length) add(list, 'li', t('rulesHead'), 'head');
+    for (const [before, after] of rules.rules) add(list, 'li', changeText(before, after));
+    if (rules.vocab.length) add(list, 'li', t('vocabHead'), 'head');
+    for (const word of rules.vocab) add(list, 'li', word);
+    if (rules.filter) add(list, 'li', t('filterRow'), 'head');
+  }
+  for (const id of ['learnMsg', 'teachMsg']) {
+    const box = $(id); box.innerHTML = '';
+    if (!said || said.where !== id) continue;
+    const { head, more } = learnBusy ? { head: t('working'), more: [] } : wording(said.kind, said.data);
+    add(box, 'b', head);
+    for (const m of more) add(box, 'small', m);
+  }
+  $('teachBox').hidden = !said || said.where !== 'teachMsg';
+}
+
+// What the converter answered, in the user's language: our headline for the verdicts we know, then its own message.
+function wording(kind, d) {
+  const r = (d && d.result) || d || {};
+  if (r.error) {
+    const broken = d.status ? d.status.error : kind !== 'exported';
+    return broken ? { head: t('learnBroken'), more: [t('learnBrokenMore')] } : { head: t('learnFailed'), more: [t('engineSays') + r.error] };
+  }
+  if (kind === 'undo') return { head: t(r.undone ? 'undone' : 'nothingToUndo'), more: [] };
+  if (kind === 'reset') return { head: t('wasReset'), more: [] };
+  if (kind === 'exported') return r.empty ? { head: t('noRules'), more: [] } : { head: t('exported')(r), more: [r.exported] };
+  if (kind === 'rules') return { head: t('noRules'), more: [] };
+  const own = lang === 'ko' ? r.message_ko : r.message, why = t('why')[r.reason_code];
+  const other = r.reason || r.message || r.message_ko, verdict = r.code || r.verdict;
+  const more = [];
+  if (r.edits) more.push(t('edits')(r.edits));
+  // rules: the converter's own count when it gives one, else (as for words) its status before and after
+  const n = { ...(d.added || { rules: 0, vocab: 0 }) };
+  if (typeof r.rules_added === 'number') n.rules = r.rules_added;
+  if (verdict === 'accepted' && (n.rules || n.vocab)) more.push(t('added')(n));
+  if (own || why) more.push(own || why);
+  if (!own && other) more.push(t('engineSays') + other);
+  const heads = kind === 'import' ? { accepted: 'importAccepted', rejected: 'importRejected' }
+    : { accepted: 'teachAccepted', kept: 'teachKept', rejected: 'teachRejected', unmatched: 'teachUnusable', unreadable: 'teachUnusable' };
+  return { head: t(verdict === 'failed' ? 'learnFailed' : heads[verdict] || 'answered'), more };
+}
+
+function clearSaid() { if (!learnBusy) { said = null; drawLearning(); } }
+
+async function refreshLearning() {
+  try { learn = await api().learning_status(); } catch (e) { learn = { ...learn, status: { error: String(e) } }; }
+  drawLearning();
+  if (last) showResult(last);
+}
+
+// One learning request at a time; the answer null means that the user closed the dialog.
+async function learnRequest(where, kind, call) {
+  if (learnBusy) return;
+  learnBusy = true; said = { where, kind, data: null }; drawLearning(); if (last) showResult(last);
+  let data;
+  try { data = await call(); } catch (e) { data = { error: String(e) }; }
+  learnBusy = false;
+  said = data ? { where, kind, data } : null;
+  if (data && data.status) { learn.status = data.status; rules = null; }
+  drawLearning(); if (last) showResult(last);
+  if (data && where === 'teachMsg') $('teachBox').scrollIntoView({ block: 'nearest' });
+}
+
+function teach(where, path, near) { return learnRequest(where, 'teach', () => api().teach(path || null, near || null)); }
+
+function toggleRules() {
+  if (rules) { rules = null; drawLearning(); return; }
+  learnRequest('learnMsg', 'rules', async () => {
+    const r = await api().list_rules();
+    if (r.error || !(r.rules.length || r.vocab.length || r.filter)) return r;
+    rules = r; return null;
+  });
+}
+
+function onSelfCheck(r) {
+  if (r.verdict !== 'accepted') return;
+  learnedNow = true; rules = null; refreshLearning();
 }
 
 function scaleChanged() { $('customWrap').hidden = $('scale').value !== 'custom'; }
@@ -325,6 +564,18 @@ window.addEventListener('pywebviewready', () => {
     if (d) { outDir = d; $('outDir').textContent = d; $('resetOut').hidden = false; }
   };
   $('resetOut').onclick = () => { outDir = null; $('resetOut').hidden = true; $('outDir').textContent = t('sameFolderNote'); };
+  $('learnOn').onchange = async () => {
+    learn = { on: $('learnOn').checked, status: learn.status }; said = null; drawLearning();
+    try { learn = await api().set_learning(learn.on); } catch (e) { learn = { ...learn, status: { error: String(e) } }; }
+    drawLearning(); if (last) showResult(last);
+  };
+  $('learnTeach').onclick = () => teach('learnMsg');
+  $('learnRules').onclick = toggleRules;
+  $('learnUndo').onclick = () => learnRequest('learnMsg', 'undo', () => api().undo_learning());
+  $('learnReset').onclick = () => learnRequest('learnMsg', 'reset', () => api().reset_learning());
+  $('learnExport').onclick = () => learnRequest('learnMsg', 'exported', () => api().export_rules());
+  $('learnImport').onclick = () => learnRequest('learnMsg', 'import', () => api().import_rules());
+  refreshLearning();
   api().get_lang().then((l) => { lang = l || 'ko'; applyLang(); });
 });
 ['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => {

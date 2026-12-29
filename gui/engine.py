@@ -1,17 +1,21 @@
 """Runs the pdf2dwg converter for the GUI: one conversion at a time, in a child process, with progress and
 plain-language errors (Korean and English) that say what to do next."""
+from collections import deque
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 
 HERE = Path(__file__).resolve().parent
 FROZEN = bool(getattr(sys, 'frozen', False))
 SCRIPT = (Path(getattr(sys, '_MEIPASS', HERE)) / 'pdf2dwg.py') if FROZEN else HERE.parent / 'scripts' / 'pdf2dwg.py'
 EXIT_SCALE_UNVERIFIED = 4
+LEARN_ENV = 'PDF2DWG_LEARN_DIR'        # the converter reads it too: it would turn learning on by itself
 ODA_URL = 'https://www.opendesign.com/guestfiles/oda_file_converter'
 
 STAGES = {   # converter stage -> (Korean, English)
@@ -71,7 +75,17 @@ def build_args(pdf, options):
         args += ['--layers', 'single']
     if not options.get('dwg', True):
         args += ['--dwg-engine', 'none']
+    if options.get('learn_store'):
+        args += ['--learn-store', str(options['learn_store'])]
     return args, out_dir, stem
+
+
+def child_env(**extra):
+    """Environment of a converter process. The learning folder is always given as an argument, so the variable is
+    taken out: with learning switched off in the window it must not switch it on again."""
+    env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', **extra}
+    env.pop(LEARN_ENV, None)
+    return env
 
 
 def explain(code, stderr, lang):
@@ -130,7 +144,7 @@ class Job:
 
     def _run(self):
         args, out_dir, stem = build_args(self.pdf, self.options)
-        env = {**os.environ, 'PDF2DWG_PROGRESS': '1', 'PYTHONIOENCODING': 'utf-8'}
+        env = child_env(PDF2DWG_PROGRESS='1')
         lines = []
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -186,7 +200,137 @@ class Job:
             if scale_unverified:
                 notes.append('scale_assumed')
             result['notes'] = notes
+            if self.options.get('learn_store'):
+                result['learning'] = learning_result(pages)
         self.on_done(result)
+
+
+def learning_result(pages):
+    """What the result card shows about learning, from the converter's report. No page with a 'learning' key although
+    learning was on: the converter could not use the store and converted without it."""
+    parts = [p['learning'] for p in pages if isinstance(p.get('learning'), dict)]
+    notice = next((p['notice'] for p in parts if p.get('notice')), None)
+    return {'available': bool(parts), 'notice': notice,
+            'applied': [{'before': a.get('before'), 'after': a.get('after')}
+                        for p in parts for a in p.get('applied') or []],
+            'self_check': any(p.get('self_check_suggested') for p in parts)}
+
+
+def last_json(text):
+    """The result line of a learning command: the last line that is a JSON object, else None."""
+    for line in reversed((text or '').splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def learn_command(store, *args, timeout=180):
+    """Runs one learning command of the converter and returns its JSON result. Never raises: whatever goes wrong
+    comes back as {'error': text}, and conversion does not depend on it."""
+    try:
+        done = subprocess.run(command([*map(str, args), '--learn-store', str(store)]), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=timeout, env=child_env(), **_hidden())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {'error': str(exc)}
+    result = last_json(done.stdout)
+    if result is None:
+        lines = [line for line in done.stderr.splitlines() if line.strip()]
+        return {'error': lines[-1][-400:] if lines else f'exit {done.returncode}'}
+    return result
+
+
+def learn_rules(store):
+    """The learned content as the converter exports it: {'rules': [[before, after]...], 'vocab': [...],
+    'filter': bool, 'pack': text of the rules file} or {'error': text}."""
+    with tempfile.TemporaryDirectory(prefix='pdf2dwg-rules-') as tmp:
+        path = Path(tmp) / 'rules.json'
+        result = learn_command(store, '--learn-export', path)
+        if result.get('error'):
+            return {'error': result['error']}
+        try:
+            text = path.read_text(encoding='utf-8')
+            pack = json.loads(text)
+            return {'rules': sorted([str(k), str(v)] for k, v in (pack.get('rules') or {}).items()),
+                    'vocab': sorted(map(str, pack.get('vocab') or [])), 'filter': bool(pack.get('filter')),
+                    'pack': text}
+        except (OSError, ValueError, AttributeError) as exc:
+            return {'error': str(exc)}
+
+
+class SelfCheck:
+    """Background self-checks (the converter's --self-check), one at a time and at low priority. The window never
+    waits for them; stop() ends the running one and forgets the waiting ones."""
+
+    def __init__(self, on_done):
+        self.on_done = on_done
+        self.waiting = deque()
+        self.proc = None
+        self.thread = None
+        self.lock = threading.Lock()
+
+    @property
+    def running(self):
+        return bool(self.thread and self.thread.is_alive())
+
+    def add(self, pdf, store):
+        with self.lock:
+            if (pdf, store) not in self.waiting:
+                self.waiting.append((pdf, store))
+            if not self.running:
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if not self.waiting:
+                    self.thread = None
+                    return
+                pdf, store = self.waiting.popleft()
+                try:
+                    proc = self.proc = self._start(pdf, store)
+                except OSError:
+                    continue
+            out, err = proc.communicate()
+            with self.lock:
+                stopped, self.proc = self.proc is not proc, None
+            if not stopped:
+                self.on_done(last_json(out) or {'verdict': 'failed', 'error': err.strip()[-400:]})
+
+    def _start(self, pdf, store):
+        # a process group of its own, so that stop() also ends what the converter started (its runtime, Tesseract)
+        extra = {'creationflags': 0x08000000 | 0x00004000} if os.name == 'nt' else {'start_new_session': True}
+        proc = subprocess.Popen(command(['--self-check', str(pdf), '--learn-store', str(store)]),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+                                errors='replace', env=child_env(), **extra)
+        if os.name != 'nt':
+            try:
+                os.setpriority(os.PRIO_PGRP, proc.pid, 10)
+            except OSError:
+                pass
+        return proc
+
+    def stop(self, wait=10):
+        """Ends the running check and waits for it to be gone (at most `wait` seconds)."""
+        with self.lock:
+            self.waiting.clear()
+            proc, self.proc = self.proc, None
+            thread = self.thread
+        if proc and proc.poll() is None:
+            try:
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True, timeout=10,
+                                   **_hidden())
+                else:
+                    os.killpg(proc.pid, signal.SIGTERM)
+            except (OSError, subprocess.SubprocessError):
+                proc.terminate()
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=wait)
 
 
 def open_folder(path):

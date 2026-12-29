@@ -8,6 +8,7 @@ import locale
 import os
 from pathlib import Path
 import sys
+import threading
 
 
 def utf8_streams():
@@ -50,6 +51,14 @@ import engine                                    # noqa: E402
 HERE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 UI = HERE / 'ui' / 'index.html'
 URLS = {'oda': engine.ODA_URL}
+CAD_TYPES = ('DXF / DWG (*.dxf;*.dwg)', 'All files (*.*)')
+RULES_TYPES = ('JSON (*.json)', 'All files (*.*)')
+RESET_TEXT = {   # the system's confirmation dialog before the user's learned data is deleted
+    'ko': ('배운 내용을 모두 지울까요?', '지금까지 배운 규칙과 변환 기록을 이 컴퓨터에서 모두 지웁니다. 되돌릴 수 '
+           '없습니다. 변환한 도면 파일은 지우지 않습니다.'),
+    'en': ('Delete everything that was learned?', 'All learned rules and conversion records are deleted from this '
+           'computer. This cannot be undone. Your converted drawings are not deleted.'),
+}
 FILE_TYPES = ('PDF / image (*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp)', 'All files (*.*)')
 
 
@@ -61,6 +70,12 @@ def settings_path():
     else:
         base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     return base / 'pdf2dwg' / 'gui.json'
+
+
+def learn_dir():
+    """Where the converter keeps what it learned: next to the window's settings, or where the variable says."""
+    override = os.environ.get(engine.LEARN_ENV)
+    return Path(override).expanduser() if override else settings_path().parent / 'learning'
 
 
 def load_settings():
@@ -106,6 +121,8 @@ class Api:
         self._window = None   # underscore: pywebview does not walk it when it exposes this API to the page
         self.job = None
         self.settings = load_settings()
+        self._learn_lock = threading.Lock()        # one learning command at a time
+        self._checks = engine.SelfCheck(lambda result: self._js('onSelfCheck', result))
 
     def _js(self, function, *args):
         if self._window:
@@ -141,16 +158,99 @@ class Api:
         def progress(pct, label):
             self._js('onProgress', pct, label)
 
+        store = str(learn_dir()) if self._learning_on() else None
+
         def done(result):
             self.job = None
             self._js('onDone', result)
+            if store and (result.get('learning') or {}).get('self_check') and self._learning_on():
+                self._checks.add(str(path), store)      # in the background; the result is already on screen
 
-        self.job = engine.Job(path, options, lang, progress, done)
+        self.job = engine.Job(path, {**options, 'learn_store': store}, lang, progress, done)
         self.job.start()
 
     def cancel(self):
         if self.job:
             self.job.cancel()
+
+    # -- learning. Every method returns plain data (or None when the user closed the dialog); the page words it.
+    def _learning_on(self):
+        return self.settings.get('learning', True) is not False
+
+    def _pick(self, dialog, **options):
+        chosen = self._window.create_file_dialog(dialog, **options)
+        if not chosen:
+            return None
+        return str(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
+
+    def _status(self):
+        return engine.learn_command(learn_dir(), '--learn-status')
+
+    def _change(self, *args):
+        """A command that changes what was learned. A self-check that is still running would work on the state from
+        before the change, so it is ended first; its drawing style stays unchecked and comes up again later."""
+        with self._learn_lock:
+            self._checks.stop()
+            before = self._status() if args[0] in ('--teach', '--learn-import') else {}
+            result = engine.learn_command(learn_dir(), *args)
+            status = self._status()
+        added = None
+        if not before.get('error') and not status.get('error') and 'rules' in before and 'rules' in status:
+            added = {k: max(0, status.get(k, 0) - before.get(k, 0)) for k in ('rules', 'vocab')}
+        return {'result': result, 'status': status, 'added': added}
+
+    def learning_status(self):
+        on = self._learning_on()
+        return {'on': on, 'status': self._status()}
+
+    def set_learning(self, on):
+        self.settings['learning'] = bool(on)
+        save_settings(self.settings)
+        if not on:
+            self._checks.stop()
+        return self.learning_status()
+
+    def teach(self, path=None, near=None):
+        """The user gives back a corrected drawing: chosen in a dialog (opened in the folder of the file `near`), or
+        dropped on the window (path). The converter says whether it can read and match it."""
+        if not path:
+            folder = str(Path(near).parent) if near else self.settings.get('last_dir') or str(Path.home())
+            path = self._pick(webview.FileDialog.OPEN, directory=folder, file_types=CAD_TYPES)
+        return self._change('--teach', path) if path else None
+
+    def undo_learning(self):
+        return self._change('--learn-undo')
+
+    def reset_learning(self):
+        title, text = RESET_TEXT.get(self.get_lang(), RESET_TEXT['en'])
+        return self._change('--learn-reset') if self._window.create_confirmation_dialog(title, text) else None
+
+    def list_rules(self):
+        rules = engine.learn_rules(learn_dir())
+        rules.pop('pack', None)
+        return rules
+
+    def export_rules(self):
+        """The rules file is made first: with nothing learned (or a broken store) no dialog opens and no file is written."""
+        rules = engine.learn_rules(learn_dir())
+        if rules.get('error') or not (rules['rules'] or rules['vocab'] or rules['filter']):
+            return rules if rules.get('error') else {'empty': True}
+        path = self._pick(webview.FileDialog.SAVE, save_filename='pdf2dwg-rules.json', file_types=RULES_TYPES)
+        if not path:
+            return None
+        try:
+            Path(path).write_text(rules['pack'], encoding='utf-8')
+        except OSError as exc:
+            return {'error': str(exc)}
+        return {'exported': path, 'rules': len(rules['rules']), 'vocab': len(rules['vocab'])}
+
+    def import_rules(self):
+        path = self._pick(webview.FileDialog.OPEN, file_types=RULES_TYPES)
+        return self._change('--learn-import', path) if path else None
+
+    def _shutdown(self, *_):
+        """The window is closing: end the background self-check, wait for it only briefly."""
+        self._checks.stop(wait=3)
 
     def reveal(self, path):
         if path:
@@ -215,7 +315,9 @@ def main():
     # A file:// URL: pywebview then starts no local HTTP server (no port to collide, no firewall prompt).
     window = webview.create_window('PDF → DWG', url=UI.resolve().as_uri(), js_api=api, width=700, height=760, min_size=(560, 620),
                                    background_color='#f5f6f8')
+    window.events.closing += api._shutdown      # also on Cmd+Q, where start() does not always return
     webview.start(bind, (window, api), private_mode=False, storage_path=str(settings_path().parent / 'webview'))
+    api._shutdown()
 
 
 if __name__ == '__main__':
