@@ -295,6 +295,34 @@ class GuardTests(Base):
                     head = path.read_bytes()
                     self.assertFalse(any(m in head for m in MAGIC), path)
 
+    def test_every_result_carries_stable_codes_and_counts(self):
+        keys = {'code', 'reason_code', 'reason', 'rules_added', 'rules_total'}
+        store = self.store()
+        results = [L.learn(store, [case('teach-c', [('거실', '거실', 100, 100), (None, '드레스룸', 400, 100)])], ROOMS,
+                           'teach:c', self.guard_cases())]
+        results.append(L.learn(store, [case('teach-a', [('연관', '현관', 100, 100)])], ROOMS, 'teach:a',
+                               self.guard_cases()))
+        results.append(L.learn(store, [case('teach-w', [('거실', '거울', 100, 100), ('주방', '주차', 400, 100)])], ROOMS,
+                               'teach:w', self.guard_cases()))
+        self.assertEqual([(r['code'], r['reason_code']) for r in results],
+                         [('kept', 'fixes_nothing_yet'), ('accepted', 'fixes_errors'),
+                          ('rejected', 'contradicts_known_words')])
+        self.assertEqual([(r['rules_added'], r['rules_total']) for r in results], [(0, 0), (1, 1), (0, 1)])
+        pack = self.root.parent / 'pack.json'
+        L.export_pack(store, pack)
+        other = L.Store.open(self.root.parent / 'other')[0]
+        results.append(L.import_pack(other, pack, ROOMS, self.guard_cases()))
+        self.assertEqual((results[-1]['code'], results[-1]['rules_added'], results[-1]['rules_total']),
+                         ('accepted', 1, 1))
+        L.atomic_write_json(pack, {'kind': 'something else'})
+        results.append(L.import_pack(other, pack, ROOMS, self.guard_cases()))
+        self.assertEqual(results[-1]['reason_code'], 'pack_unknown_version')
+        for r in results:
+            self.assertLessEqual(keys, set(r), r)
+            self.assertTrue(r['reason'], r)
+            self.assertIn(r['code'], L.CODES)
+            self.assertNotIn(' ', r['reason_code'])
+
 
 class GuardSetTests(unittest.TestCase):
     def test_bundled_guard_set(self):

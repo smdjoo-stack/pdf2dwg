@@ -2129,9 +2129,12 @@ def learn_main(argv):
                     (Path(tmp)/'read').mkdir()
                     oda_transcode(oda,path,dxf,'DXF',Path(tmp)/'read')
                 else:
-                    print(json.dumps({'verdict':'unreadable','message':'No DWG reader is installed. Save the drawing '
+                    print(json.dumps(learn.coded({'verdict':'unreadable','reason_code':'no_dwg_reader',
+                                      'edits':{'changed':0,'deleted':0,'added':0},
+                                      'message':'No DWG reader is installed. Save the drawing '
                                       'as DXF and give that file.','message_ko':'DWG를 읽을 프로그램이 없습니다. '
-                                      'DXF로 저장해서 다시 넣어 주세요.'},ensure_ascii=False))
+                                      'DXF로 저장해서 다시 넣어 주세요.'},dict(store.active()['rules'])),
+                                     ensure_ascii=False))
                     return 2
                 result=learn.teach(store,dxf,ROOM_NAMES)
         else:
@@ -2162,7 +2165,8 @@ def self_check(args,store,learn):
     start=time.monotonic()
     pdf=args.self_check.expanduser().resolve()
     if not pdf.is_file() or pdf.suffix.lower()!='.pdf':
-        return {'verdict':'failed','message':f'not a PDF: {pdf.name}'}
+        return learn.coded({'verdict':'failed','reason_code':'not_a_pdf','message':f'not a PDF: {pdf.name}'},
+                           dict(store.active()['rules']))
     TESSERACT=find_tesseract()
     tessdata=args.tessdata.resolve() if args.tessdata else (TESSDATA_DIR if TESSDATA_DIR.is_dir() else None)
     tess_ok=bool(TESSERACT) and (not tessdata or all((tessdata/f'{l}.traineddata').is_file() for l in args.lang.split('+')))
@@ -2171,7 +2175,8 @@ def self_check(args,store,learn):
     else:
         engine=args.ocr_engine
     if engine in ('tesseract','both') and not tess_ok:
-        return {'verdict':'failed','message':'Tesseract OCR not found'}
+        return learn.coded({'verdict':'failed','reason_code':'tesseract_missing','message':'Tesseract OCR not found'},
+                           dict(store.active()['rules']))
     sha=sha256_file(pdf)
     PdfiumSource.want_boxes=True
     source=PdfiumSource(pdf)
@@ -2217,7 +2222,15 @@ def self_check(args,store,learn):
                                   'words':session.words_of(words,engine)+session.page['words_dropped'],'truths':truths})
                 if timed_out:
                     break
-        result=learn.learn(store,cases,ROOM_NAMES,f'selfcheck:{sha[:12]}') if cases else {'verdict':'nothing to learn'}
+        if cases:
+            result=learn.learn(store,cases,ROOM_NAMES,f'selfcheck:{sha[:12]}')
+        else:
+            why=('timed_out' if timed_out else 'style_already_checked'
+                 if any(s['why']=='style already checked' for s in skipped) else 'no_real_text')
+            result=learn.coded({'verdict':'nothing to learn','reason_code':why,'reason':{
+                'timed_out':'the time cap was reached before a page was read',
+                'style_already_checked':'every text page has a style that was already checked',
+                'no_real_text':'no page holds real (vector) text'}[why]},dict(store.active()['rules']))
     finally:
         source.close()
         PdfiumSource.want_boxes=False

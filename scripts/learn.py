@@ -663,16 +663,34 @@ def guard(candidate, active, cases, guard_cases, trigger_ids, room_names):
             'errors_active': sum(r['active'] for r in rows), 'errors_candidate': sum(r['candidate'] for r in rows)}
 
 
+CODES = {'accepted', 'kept', 'rejected', 'unmatched', 'unreadable', 'failed', 'nothing_to_learn'}
+
+
+def coded(result, rules_before, rules_after=None):
+    """The stable part of every teach / self-check / import result (listed in ENGINE_CODES.md): code (snake case of
+    the verdict), reason_code, reason (English), rules_added and rules_total. The window owns the wording."""
+    after = rules_before if rules_after is None else rules_after
+    out = dict(result)
+    out['code'] = out['verdict'].replace(' ', '_')
+    assert out['code'] in CODES, out['code']
+    out.setdefault('reason', out.get('message', ''))
+    out['rules_added'] = len(set(after.items()) - set(rules_before.items()))
+    out['rules_total'] = len(after)
+    return out
+
+
 def learn(store, new_cases, room_names, source, guard_cases=None):
     """Store the new truth case(s), build a candidate from all accepted cases and run the guard. A passing tier
     becomes the active state; otherwise the new cases are kept as rejected and the reason is logged."""
     start = time.perf_counter()
+    before = dict(store.active()['rules'])
     if guard_cases is None:
         try:
             guard_cases = load_guard_set()
         except (OSError, ValueError, StoreError) as exc:
             store.log('rejected', source=source, reason=f'guard set missing: {exc}')
-            return {'verdict': 'rejected', 'reason': f'guard set missing: {exc}', 'state': store.meta['active']}
+            return coded({'verdict': 'rejected', 'reason_code': 'guard_set_missing',
+                          'reason': f'guard set missing: {exc}', 'state': store.meta['active']}, before)
     for case in new_cases:
         store.save_case({**case, 'status': 'pending'})
     old = store.cases('accepted')
@@ -690,8 +708,8 @@ def learn(store, new_cases, room_names, source, guard_cases=None):
             store.set_case_status(cid, 'rejected')
         reason = f'contradicts {len(against)} of {changed} correction(s) with known words: {", ".join(against[:5])}'
         store.log('rejected', source=source, reason=reason, cases=sorted(new_ids))
-        return {'verdict': 'rejected', 'reason': reason, 'state': store.meta['active'],
-                'seconds': round(time.perf_counter() - start, 3)}
+        return coded({'verdict': 'rejected', 'reason_code': 'contradicts_known_words', 'reason': reason,
+                      'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}, before)
     pool = [c for c in old if c['id'] not in new_ids] + [{**c, 'status': 'pending'} for c in new_cases]
     active = store.active()
     candidate = build_state(pool, room_names, source)
@@ -710,21 +728,24 @@ def learn(store, new_cases, room_names, source, guard_cases=None):
                 store.set_case_status(cid, 'accepted')
             store.log('kept', source=source, reason='fixes none of the errors that triggered it',
                       cases=sorted(new_ids))
-            return {'verdict': 'kept', 'reason': 'fixes none of the errors that triggered it; truth kept',
-                    'guard': first, 'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}
+            return coded({'verdict': 'kept', 'reason_code': 'fixes_nothing_yet',
+                          'reason': 'fixes none of the errors that triggered it; truth kept', 'guard': first,
+                          'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}, before)
         for cid in sorted(new_ids):
             store.set_case_status(cid, 'rejected')
         reason = f'worse on {len(first["worse"])} case(s): {", ".join(first["worse"][:5])}'
         store.log('rejected', source=source, reason=reason, cases=sorted(new_ids))
-        return {'verdict': 'rejected', 'reason': reason, 'guard': first, 'state': store.meta['active'],
-                'seconds': round(time.perf_counter() - start, 3)}
+        return coded({'verdict': 'rejected', 'reason_code': 'worse_somewhere', 'reason': reason, 'guard': first,
+                      'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}, before)
     tier, cand, verdict = result
     for cid in sorted(new_ids):
         store.set_case_status(cid, 'accepted')
     sid = store.activate(cand, {**verdict, 'tier': tier})
-    return {'verdict': 'accepted', 'state': sid, 'tier': tier, 'guard': verdict, 'rules': len(cand['rules']),
-            'vocab': len(cand['vocab']), 'filter': bool(cand.get('filter')),
-            'seconds': round(time.perf_counter() - start, 3)}
+    return coded({'verdict': 'accepted', 'reason_code': 'fixes_errors',
+                  'reason': f'fixes {verdict["fixed"]} error(s) and is worse nowhere', 'state': sid, 'tier': tier,
+                  'guard': verdict, 'rules': len(cand['rules']), 'vocab': len(cand['vocab']),
+                  'filter': bool(cand.get('filter')), 'seconds': round(time.perf_counter() - start, 3)},
+                 before, dict(cand['rules']))
 
 
 # ---------------------------------------------------------------- packs (rules files to share; no records)
@@ -740,25 +761,31 @@ def export_pack(store, path):
 def import_pack(store, path, room_names, guard_cases=None):
     """Merge a pack into the active state; the result goes through the same guard (stored cases + guard set) and
     must fix at least one error there."""
+    before = dict(store.active()['rules'])
     try:
         pack = read_json(path)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        return {'verdict': 'rejected', 'reason': f'pack unreadable: {exc}'}
+        return coded({'verdict': 'rejected', 'reason_code': 'pack_unreadable', 'reason': f'pack unreadable: {exc}'},
+                     before)
     if not isinstance(pack, dict) or pack.get('kind') != 'pdf2dwg-learning-pack' or pack.get('schema') != SCHEMA:
-        return {'verdict': 'rejected', 'reason': 'not a pdf2dwg learning pack of a known version'}
+        return coded({'verdict': 'rejected', 'reason_code': 'pack_unknown_version',
+                      'reason': 'not a pdf2dwg learning pack of a known version'}, before)
     rules, vocab = pack.get('rules'), pack.get('vocab')
     if not isinstance(rules, dict) or not isinstance(vocab, list) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in rules.items()) or not all(
             isinstance(v, str) for v in vocab):
-        return {'verdict': 'rejected', 'reason': 'pack content malformed'}
+        return coded({'verdict': 'rejected', 'reason_code': 'pack_malformed', 'reason': 'pack content malformed'},
+                     before)
     model = pack.get('filter')
     if model is not None and not (isinstance(model, dict) and model.get('features') == list(FEATURES)):
-        return {'verdict': 'rejected', 'reason': 'pack filter has unknown features'}
+        return coded({'verdict': 'rejected', 'reason_code': 'pack_malformed',
+                      'reason': 'pack filter has unknown features'}, before)
     if guard_cases is None:
         try:
             guard_cases = load_guard_set()
         except (OSError, ValueError, StoreError) as exc:
-            return {'verdict': 'rejected', 'reason': f'guard set missing: {exc}'}
+            return coded({'verdict': 'rejected', 'reason_code': 'guard_set_missing',
+                          'reason': f'guard set missing: {exc}'}, before)
     active = store.active()
     candidate = {'vocab': sorted(set(active['vocab']) | set(vocab)), 'rules': {**rules, **active['rules']},
                  'filter': active.get('filter') or model, 'source': 'pack', 'cases': active.get('cases', [])}
@@ -768,12 +795,15 @@ def import_pack(store, path, room_names, guard_cases=None):
         verdict = guard(cand, active, cases, guard_cases, every, room_names)
         if verdict['ok']:
             sid = store.activate(cand, {**verdict, 'tier': tier})
-            return {'verdict': 'accepted', 'state': sid, 'tier': tier, 'guard': verdict}
+            return coded({'verdict': 'accepted', 'reason_code': 'fixes_errors',
+                          'reason': f'fixes {verdict["fixed"]} error(s) and is worse nowhere', 'state': sid,
+                          'tier': tier, 'guard': verdict}, before, dict(cand['rules']))
     first = guard(candidate, active, cases, guard_cases, every, room_names)
     reason = (f'worse on {len(first["worse"])} case(s)' if first['worse']
               else 'fixes no known error on this computer')
     store.log('rejected', source='pack', reason=reason)
-    return {'verdict': 'rejected', 'reason': reason, 'guard': first}
+    return coded({'verdict': 'rejected', 'reason_code': 'worse_somewhere' if first['worse'] else 'fixes_no_known_error',
+                  'reason': reason, 'guard': first}, before)
 
 
 # ---------------------------------------------------------------- one conversion (record + apply)
@@ -1024,18 +1054,24 @@ def teach(store, dxf_path, room_names, guard_cases=None):
     doc = ezdxf.readfile(str(dxf_path))
     texts = dxf_texts(doc)
     record, how = find_record(store, doc, texts)
+    before = dict(store.active()['rules'])
+    none = {'changed': 0, 'deleted': 0, 'added': 0}
     if record is None:
-        return {'verdict': 'unmatched', 'message_ko': '이 도면은 이 컴퓨터에서 변환한 기록이 없습니다.',
-                'message': 'This drawing was not converted on this computer (no matching record); nothing learned.'}
+        return coded({'verdict': 'unmatched', 'reason_code': 'no_matching_record', 'edits': none,
+                      'message_ko': '이 도면은 이 컴퓨터에서 변환한 기록이 없습니다.',
+                      'message': 'This drawing was not converted on this computer (no matching record); '
+                                 'nothing learned.'}, before)
     cases, summary = teach_cases(record, texts)
+    edits = {'changed': summary['corrected'], 'deleted': summary['deleted'], 'added': summary['added']}
     if not cases:
-        return {'verdict': 'unmatched', 'message': 'The matched conversion has no scanned page with OCR text.',
-                'message_ko': '이 변환에는 글자 인식을 한 스캔 페이지가 없습니다.'}
+        return coded({'verdict': 'unmatched', 'reason_code': 'no_scanned_text', 'edits': edits,
+                      'message': 'The matched conversion has no scanned page with OCR text.',
+                      'message_ko': '이 변환에는 글자 인식을 한 스캔 페이지가 없습니다.'}, before)
     result = learn(store, cases, room_names, f'teach:{record["rid"]}', guard_cases)
     for case in cases:
         if case.get('fp'):
             store.mark_style(case['fp'], taught=True)
-    return {**result, 'matched_by': how, 'record': record['rid'], 'texts': summary,
+    return {**result, 'matched_by': how, 'record': record['rid'], 'texts': summary, 'edits': edits,
             'seconds_total': round(time.perf_counter() - start, 3)}
 
 
