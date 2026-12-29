@@ -18,7 +18,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ['README.md', 'LICENSE', 'THIRD_PARTY.md', 'install.bat', 'install.ps1', 'pdf2dwg.bat',
-         'scripts/pdf2dwg.py', 'autocad/pdf2dwg.lsp', 'demo/generate.py', 'demo/plan.pdf', 'demo/reference.dxf',
+         'scripts/pdf2dwg.py', 'scripts/learn.py', 'learn/guard_set.json', 'autocad/pdf2dwg.lsp', 'demo/generate.py', 'demo/plan.pdf', 'demo/reference.dxf',
          'bench/score.py', 'bench/make_controls.py', 'bench/parity.py']
 STAMP = (2026, 1, 1, 0, 0, 0)
 
