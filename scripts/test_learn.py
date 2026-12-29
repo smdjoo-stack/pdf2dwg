@@ -260,6 +260,26 @@ class GuardTests(Base):
                     self.assertFalse(any(m in head for m in MAGIC), path)
 
 
+class GuardSetTests(unittest.TestCase):
+    def test_bundled_guard_set(self):
+        path = L.guard_set_path()
+        self.assertTrue(path.is_file(), path)
+        self.assertLessEqual(path.stat().st_size, 5 * 1024 * 1024)
+        raw = path.read_bytes()
+        self.assertFalse(any(m in raw for m in MAGIC))
+        data = L.read_json(path)
+        self.assertGreaterEqual(data['seeds'][0], 7001)
+        cases = L.load_guard_set()
+        self.assertGreaterEqual(len(cases), 12)
+        for c in cases:
+            self.assertEqual(sorted(c), ['id', 'img', 'source', 'truths', 'words'])
+            self.assertTrue(c['truths'])
+            self.assertTrue(all(w.get('drop') not in ('script', 'veto') for w in c['words']))
+        exact = sum(L.score(L.EMPTY_STATE, c, ROOMS)['exact'] for c in cases)
+        truths = sum(len(c['truths']) for c in cases)
+        self.assertGreater(exact / truths, .5)          # the OCR read most labels: a usable reference
+
+
 class SessionTests(Base):
     def test_record_teach_and_guid(self):
         import ezdxf
