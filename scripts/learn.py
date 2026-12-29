@@ -30,7 +30,9 @@ LOCK_WAIT = 10.
 # Confidence scale per OCR engine as it arrives in pdf2dwg.Word: Tesseract reports 0-100; RapidOCR reports 0-1 and
 # rapid_words() stores it multiplied by 100. Every threshold below works on the normalised 0-1 value.
 ENGINE_CONF_SCALE = {'tesseract': 100., 'rapid': 100.}
-SNAP_MAX_CONF = .70                # only words read with less confidence than this may snap to the vocabulary
+# Only words read with less (normalised) confidence than this may snap to the vocabulary. RapidOCR's scores run high:
+# its misreads in the learning tests scored .59-.95 (scratch s2 run 1), Tesseract's .74-.97.
+SNAP_MAX_CONF = {'tesseract': .70, 'rapid': .90}
 FILTER_MIN_LABELS, FILTER_MIN_FALSE, FILTER_DROP_AT = 30, 8, .90
 FILTER_STEPS, FILTER_RATE, FILTER_L2 = 300, .5, 1e-3
 SELFCHECK_RULE_SUPPORT = 2         # a rule learned only from self-checks needs this many sightings
@@ -106,12 +108,14 @@ def distance(a, b):
 
 
 def close_enough(word, target):
-    """Near-word test for the vocabulary snap: one jamo/letter for short words, 15 % of the length for long ones."""
+    """Near-word test for the vocabulary snap, spaces ignored (OCR drops them: 방화문설치). Hangul: one jamo for words of
+    one or two syllables, else 20 % of the jamo (실회지실 -> 실외기실 is 2 of 10). Latin: 20 % of the letters, 4+."""
+    word, target = word.replace(' ', ''), target.replace(' ', '')
     if has_hangul(word) or has_hangul(target):
         size = max(len(jamo(word)), len(jamo(target)))
-        if max(len(word), len(target)) <= 4:
+        if max(len(word), len(target)) <= 2:
             return distance(word, target) <= 1
-        return distance(word, target) <= max(1, int(.15 * size))
+        return distance(word, target) <= max(1, int(.2 * size))
     if min(len(word), len(target)) < 4:
         return False
     return distance(word, target) <= max(1, int(.2 * max(len(word), len(target))))
@@ -492,7 +496,8 @@ def apply_state(state, words, room_names):
             applied.append({'rule': f'rule:{before}->{rules[before]}', 'kind': 'rule', 'before': before,
                             'after': word['t'], 'box': [x, y, w, h], 'index': i})
         elif (vocab and before not in vocab_set and before not in rooms and not re.search(r'\d', before)
-              and norm_conf(word['conf'], word.get('eng', 'tesseract')) < SNAP_MAX_CONF and len(before) >= 2):
+              and norm_conf(word['conf'], word.get('eng', 'tesseract')) < SNAP_MAX_CONF.get(word.get('eng'), .70)
+              and len(before) >= 2):
             near = [v for v in vocab if close_enough(before, v)]
             if len(near) == 1:
                 word['t'] = near[0]
@@ -611,6 +616,10 @@ def build_state(cases, room_names, source):
             continue
         if distance(value, truth) > RULE_MAX_DISTANCE * max(len(jamo(value)), len(jamo(truth))):
             continue                                 # far from what was read: a pairing slip, not a misread
+        if re.search(r'\d', value + truth):
+            continue                                 # figures differ on every drawing: never a fixed rule
+        if value in truth.split() or truth in value.split():
+            continue                                 # one word of a longer label (천장 of 천장 도장): a split, not a misread
         rules[value] = truth
     model = train_filter(np.array(X).reshape(-1, len(FEATURES)), y) if X else None
     return {'vocab': sorted(vocab), 'rules': rules, 'filter': model, 'source': source,

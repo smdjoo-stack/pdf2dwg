@@ -195,6 +195,19 @@ class ApplyTests(Base):
         out2 = L.apply_state(b, cases[0]['words'], ROOMS)
         self.assertEqual(out1, out2)
 
+    def test_no_rules_for_figures_or_split_labels(self):
+        cases = [case('c1', [('00', '5100', 0, 0), ('193', '19.3', 300, 0), ('천장', '천장 도장', 600, 0),
+                             ('파우더롬', '파우더룸', 900, 0)])]
+        self.assertEqual(L.build_state(cases, ROOMS, 'x')['rules'], {'파우더롬': '파우더룸'})
+
+    def test_snap_spaces_long_words_and_engine_confidence(self):
+        state = {'rules': {}, 'vocab': ['방화문 설치', '실외기실'], 'filter': None}
+        words = [word('방화문설치', 0, 0, 85, 'rapid'), word('실회지실', 0, 100, 85, 'rapid'),
+                 word('실회지실', 0, 200, 85, 'tesseract'), word('실회지실', 0, 300, 95, 'rapid')]
+        out, applied, _ = L.apply_state(state, words, ROOMS)
+        # RapidOCR at .85 is below its threshold (.90), Tesseract at .85 is not below its own (.70)
+        self.assertEqual([w['t'] for w in out], ['방화문 설치', '실외기실', '실회지실', '실회지실'])
+
     def test_rule_suspended_when_also_seen_correct(self):
         cases = [case('c1', [('현관', '현관', 0, 0)]), case('c2', [('현관', '현간', 0, 0)])]
         self.assertEqual(L.build_state(cases, ROOMS, 'x')['rules'], {})
