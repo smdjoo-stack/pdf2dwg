@@ -1752,8 +1752,11 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
     if learning is not None:
         # Learned rules act on the texts only, after the scale and the line work were taken from the raw OCR words.
         words=learning.raster(words,gray.shape,dpi,sx,sy,x_offset,None if args.no_ocr else args.ocr_engine_resolved)
+        import time
+        started=time.perf_counter()
         second=[] if args.no_ocr or args.ocr_engine_resolved=='tesseract' else learning.reread(
             lambda taken:reread_places(gray,taken),reread_stamp())
+        learning.reread_seconds+=time.perf_counter()-started
     kept=[]
     # what a learned second reading adds comes last: it never replaces a word of the page pass
     for word in sorted(words,key=lambda item:item.confidence,reverse=True)+(second if learning is not None else []):
@@ -2100,7 +2103,8 @@ def main():
         except (OSError, RuntimeError, ValueError) as exc:
             print(f'pdf2dwg: warning: learning record not saved: {exc}', file=sys.stderr)
         print(f'pdf2dwg: learning: state {session.state["id"] or "none"}, {changes} learned change(s) applied; '
-              f'apply {session.seconds*1000:.1f} ms, record {(time.perf_counter()-started)*1000:.1f} ms',
+              f'apply {session.seconds*1000:.1f} ms, second reading {session.reread_seconds*1000:.1f} ms, '
+              f'record {(time.perf_counter()-started)*1000:.1f} ms',
               file=sys.stderr)
         LEARN[0]=None
     progress(100,'done')

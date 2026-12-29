@@ -995,7 +995,7 @@ class Session:
         self.rid = self.guid.strip('{}').replace('-', '').lower()
         self.pages, self.page = [], None
         self.styles = {}
-        self.seconds = 0.
+        self.seconds = self.reread_seconds = 0.
 
     # -- OCR hook (pdf2dwg.read_labels)
     def ocr(self, kept, engines, dropped, prob):
