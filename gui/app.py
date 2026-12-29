@@ -18,6 +18,10 @@ def engine_main(argv):
                 setattr(sys, name, io.TextIOWrapper(io.FileIO(fd, 'w'), encoding='utf-8', line_buffering=True))
             except OSError:
                 setattr(sys, name, open(os.devnull, 'w', encoding='utf-8'))
+        elif hasattr(getattr(sys, name), 'reconfigure'):
+            # redirected to a file or pipe, Windows uses the ANSI code page (cp1252 ...): printing a Korean path then
+            # fails after the files are written ('charmap' codec ... exit 1). The window reads this output as UTF-8.
+            getattr(sys, name).reconfigure(encoding='utf-8', errors='replace')
     import pdf2dwg
     code = pdf2dwg.launch(argv)
     if code is not None:
@@ -94,13 +98,13 @@ def system_language():
 
 class Api:
     def __init__(self):
-        self.window = None
+        self._window = None   # underscore: pywebview does not walk it when it exposes this API to the page
         self.job = None
         self.settings = load_settings()
 
     def _js(self, function, *args):
-        if self.window:
-            self.window.evaluate_js(f'{function}({", ".join(json.dumps(a, ensure_ascii=False) for a in args)})')
+        if self._window:
+            self._window.evaluate_js(f'{function}({", ".join(json.dumps(a, ensure_ascii=False) for a in args)})')
 
     def get_lang(self):
         return self.settings.get('lang') or system_language()
@@ -111,7 +115,7 @@ class Api:
 
     def pick_file(self):
         start = self.settings.get('last_dir') or str(Path.home())
-        chosen = self.window.create_file_dialog(webview.FileDialog.OPEN, directory=start, file_types=FILE_TYPES)
+        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=start, file_types=FILE_TYPES)
         if chosen:
             path = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
             self.settings['last_dir'] = str(Path(path).parent)
@@ -119,7 +123,7 @@ class Api:
             self._js('setFile', str(path))
 
     def pick_folder(self):
-        chosen = self.window.create_file_dialog(webview.FileDialog.FOLDER)
+        chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
         if chosen:
             return str(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
         return None
@@ -154,7 +158,9 @@ class Api:
 
 
 def bind(window, api):
-    api.window = window
+    # a public attribute would make pywebview walk the window and, on Windows, its .NET form before the page counts
+    # as loaded: thousands of errors, then 'Main window failed to start' after 20 s
+    api._window = window
 
     def on_drop(event):
         files = (event.get('dataTransfer') or {}).get('files') or []
