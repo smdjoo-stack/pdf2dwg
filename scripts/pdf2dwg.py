@@ -20,6 +20,10 @@ import subprocess
 import sys
 import tempfile
 
+# onnxruntime (the OCR runtime) queues usage events with a device id for a Microsoft server unless this is set before it
+# is imported. The converter sends nothing anywhere.
+os.environ['ORT_DISABLE_TELEMETRY'] = '1'
+
 
 # Versions whose wheels were checked for every pin below. On macOS the minimum is 3.11: the last scipy
 # release for 3.10 (1.15.3) failed to import on macOS 27 arm64 in testing (dyld error in _spropack).

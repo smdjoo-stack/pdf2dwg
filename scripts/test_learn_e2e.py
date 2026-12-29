@@ -212,6 +212,18 @@ class E2E(unittest.TestCase):
         self.assertEqual(L.dxf_signature(reset_dxf), L.dxf_signature(base_dxf))
         self.assertEqual(sorted(store.iterdir()), [])
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'the folder checked here is where macOS builds of onnxruntime write')
+    def test_ocr_runtime_queues_no_telemetry(self):
+        # native code: the blocked Python sockets below cannot see it, so its event queue on disk is checked instead
+        _, png, _ = drawing('A', 8205)
+        home, out = WORK / '새 사용자', WORK / '원격 측정 없음'
+        home.mkdir()
+        cache = os.environ.get('XDG_CACHE_HOME') or str(Path.home() / '.cache')
+        code, _, err = engine(png, '--out-dir', out, '--stem', 't', '--dwg-engine', 'none', '--paper-scale', '50',
+                              '--ocr-engine', 'rapid', env={'HOME': str(home), 'XDG_CACHE_HOME': cache})
+        self.assertEqual(code, 0, err)
+        self.assertEqual([str(p) for p in home.rglob('*onnxruntime*')], [])
+
     def test_no_network_in_process(self):
         def blocked(*args, **kwargs):
             raise OSError('network use attempted')
