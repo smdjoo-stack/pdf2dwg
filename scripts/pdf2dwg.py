@@ -1699,7 +1699,7 @@ def reread_places(gray,taken):
         pad=max(4,min(w,h)//3)
         crop=gray[max(0,y-pad):y+h+pad,max(0,x-pad):x+w+pad]
         read=rapid_engine()(cv2.cvtColor(crop,cv2.COLOR_GRAY2BGR),use_det=False,use_cls=False,use_rec=True,text_score=0.)
-        text=clean_label(str(read.txts[0])) if read.txts else ''
+        text=clean_label(str(read.txts[0])) if read.txts and read.scores else ''
         if text and read.scores[0]>=.5 and len(re.findall('[가-힣A-Za-z0-9]',text))>=2:
             items.append({'t':text,'conf':round(float(read.scores[0])*100,2),'box':[int(v) for v in ink_box(gray,x,y,w,h)]})
     return items

@@ -245,6 +245,23 @@ class E2E(unittest.TestCase):
         for private in ('reread', 'stamp', 'box', str(WORK), '"cases"'):
             self.assertNotIn(private, text)
 
+    def test_second_reading_without_a_score_is_left_out(self):
+        import numpy as np
+        sys.argv = ['pdf2dwg']
+        import pdf2dwg as P
+        gray = np.full((100, 200), 255, np.uint8)
+        gray[40:60, 50:110] = 0
+        prob = np.zeros(gray.shape, np.float32)
+        prob[38:62, 48:112] = .9
+        read = lambda txts, scores: mock.patch.object(  # noqa: E731
+            P, 'rapid_engine', return_value=lambda *a, **k: mock.Mock(txts=txts, scores=scores))
+        with mock.patch.object(P, 'TEXT_MAP', [prob]):
+            with read(('거실',), (.97,)):
+                self.assertEqual([i['t'] for i in P.reread_places(gray, [])], ['거실'])
+            for txts, scores in ((('거실',), None), (('거실',), ()), (None, None), ((), ())):
+                with read(txts, scores):
+                    self.assertEqual(P.reread_places(gray, []), [], (txts, scores))
+
     def test_learning_off_never_reads_a_second_time(self):
         _, png, _ = drawing('A', 8206)
         sys.argv = ['pdf2dwg']
