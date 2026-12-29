@@ -237,11 +237,18 @@ class GuardTests(Base):
         log = (self.root / 'log.jsonl').read_text(encoding='utf-8')
         self.assertIn('"rejected"', log)
 
-    def test_candidate_that_fixes_nothing_is_rejected(self):
+    def test_candidate_that_fixes_nothing_keeps_the_truth_but_no_new_state(self):
         store = self.store()
-        result = L.learn(store, [case('teach-c', [('거실', '거실', 100, 100)])], ROOMS, 'teach:c', self.guard_cases())
-        self.assertEqual(result['verdict'], 'rejected')
+        result = L.learn(store, [case('teach-c', [('거실', '거실', 100, 100), (None, '드레스룸', 400, 100)])], ROOMS,
+                         'teach:c', self.guard_cases())
+        self.assertEqual(result['verdict'], 'kept')
         self.assertIn('fixes none', result['reason'])
+        self.assertIsNone(store.active()['id'])
+        self.assertEqual([c['id'] for c in store.cases()], ['teach-c'])
+        # a later teach builds from both truths: the kept one gives its vocabulary
+        result = L.learn(store, [case('teach-e', [('연관', '현관', 100, 100)])], ROOMS, 'teach:e', self.guard_cases())
+        self.assertEqual(result['verdict'], 'accepted', result)
+        self.assertIn('드레스룸', store.active()['vocab'])
 
     def test_missing_guard_set_rejects(self):
         store = self.store()

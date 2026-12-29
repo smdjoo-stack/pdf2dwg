@@ -152,7 +152,7 @@ class E2E(unittest.TestCase):
         result = json.loads(stdout)
         self.assertEqual(code, 0, stderr)
         self.assertEqual(len(result['cases']), 3, result)
-        self.assertIn(result['verdict'], ('accepted', 'rejected'))
+        self.assertIn(result['verdict'], ('accepted', 'kept', 'rejected'))
         self.assertLess(result['seconds_total'], 90)
         status = L.Store.open(store)[0].status()
         self.assertEqual(status['cases'] + status['rejected_cases'], 3)
@@ -169,7 +169,7 @@ class E2E(unittest.TestCase):
         result = json.loads(stdout)
         self.assertEqual(code, 0, stderr)
         self.assertEqual(result['matched_by'], 'guid')
-        self.assertIn(result['verdict'], ('accepted', 'rejected'))
+        self.assertIn(result['verdict'], ('accepted', 'kept', 'rejected'))
         self.assertLess(result['seconds_total'], 5)
         after_dxf, after, _ = convert(png, WORK / '가르친 후', '--learn-store', store, '--learn-readonly')
         if result['verdict'] == 'accepted':

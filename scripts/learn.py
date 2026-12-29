@@ -676,10 +676,18 @@ def learn(store, new_cases, room_names, source, guard_cases=None):
             break
     if result is None:
         first = guard(candidate, active, pool, guard_cases, new_ids, room_names)
+        if not first['worse']:
+            # Not worse anywhere but nothing to fix yet (the errors were missed texts): the truth is kept for later
+            # learning (vocabulary, filter labels); the active state does not change.
+            for cid in sorted(new_ids):
+                store.set_case_status(cid, 'accepted')
+            store.log('kept', source=source, reason='fixes none of the errors that triggered it',
+                      cases=sorted(new_ids))
+            return {'verdict': 'kept', 'reason': 'fixes none of the errors that triggered it; truth kept',
+                    'guard': first, 'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}
         for cid in sorted(new_ids):
             store.set_case_status(cid, 'rejected')
-        reason = (f'worse on {len(first["worse"])} case(s): {", ".join(first["worse"][:5])}' if first['worse']
-                  else 'fixes none of the errors that triggered it')
+        reason = f'worse on {len(first["worse"])} case(s): {", ".join(first["worse"][:5])}'
         store.log('rejected', source=source, reason=reason, cases=sorted(new_ids))
         return {'verdict': 'rejected', 'reason': reason, 'guard': first, 'state': store.meta['active'],
                 'seconds': round(time.perf_counter() - start, 3)}
