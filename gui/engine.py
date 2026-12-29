@@ -200,9 +200,18 @@ class Job:
             if scale_unverified:
                 notes.append('scale_assumed')
             result['notes'] = notes
+            result['vector'] = vector_facts(pages)
             if self.options.get('learn_store'):
                 result['learning'] = learning_result(pages)
         self.on_done(result)
+
+
+def vector_facts(pages):
+    """What the result card says about scale and turn of the vector pages, from the converter's report."""
+    return [{'page': p.get('page'), 'source': p['scale_source'], 'scale': p.get('scale_standard') or p.get('scale_ratio'),
+             'print': p.get('scale_print_percent'), 'count': len(p.get('scale_dimensions') or []),
+             'printed': p.get('scale_printed') or [], 'turn': p.get('turned_degrees') or 0}
+            for p in pages if p.get('mode') == 'vector' and p.get('scale_source')]
 
 
 def learning_result(pages):

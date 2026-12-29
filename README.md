@@ -252,8 +252,9 @@ python3 scripts/pdf2dwg.py --check        # 빠진 도구 확인
 |---|---|
 | `--page N` | N번째 페이지만 (1부터) |
 | `--mode auto/raster/vector` | 벡터·스캔 판단을 직접 지정 |
+| `--no-auto-scale` `--no-upright` `--no-join-text` | 벡터 PDF에서 치수로 축척 재기 · 누운 도면 바로 세우기 · 나뉜 글자 합치기를 각각 끔 |
 | `--pdf-backend pdfium/pymupdf` | PDF를 읽는 라이브러리 (기본 pdfium. pymupdf는 `--setup --with-pymupdf`로 설치한 뒤에만) |
-| `--paper-scale 100` | 축척 분모(1:100이면 100). 벡터는 기본 1. 스캔은 OCR이 축척을 못 잴 때 이 값을 씀(주지 않으면 멈춤, 종료 코드 4) |
+| `--paper-scale 100` | 축척 분모(1:100이면 100). 벡터는 주지 않으면 도면의 치수로 재고, 재지 못하면 종이 크기 그대로 두고 경고함. 스캔은 OCR이 축척을 못 잴 때 이 값을 씀(주지 않으면 멈춤, 종료 코드 4) |
 | `--allow-unverified-scale` | 스캔 축척을 못 잴 때 멈추지 말고 1:100으로 가정해 쓰기(종료 코드 4, JSON `scale_verified: false`) |
 | `--mm-per-pixel X` | 스캔 축척을 직접 측정했을 때 (`--dpi` 기준) |
 | `--dpi 124/186/248/300/372` | PDF 스캔 처리 해상도, 기본 248. 이미지 파일은 원래 픽셀 그대로 쓰고, 이미지에 DPI 정보가 있으면 그 값을, 없으면 이 값을 씀. PDF 안 스캔 해상도가 200 ppi 미만이면 경고 |
@@ -613,8 +614,9 @@ Main options:
 |---|---|
 | `--page N` | Only page N (1-based) |
 | `--mode auto/raster/vector` | Force vector or scan handling |
+| `--no-auto-scale` `--no-upright` `--no-join-text` | Vector PDFs: switch off the scale from the dimensions, the upright turn, or the joining of text pieces |
 | `--pdf-backend pdfium/pymupdf` | PDF library (default pdfium; pymupdf only after `--setup --with-pymupdf`) |
-| `--paper-scale 100` | Scale denominator (100 for 1:100). Vector default 1. For scans it is used when OCR cannot measure the scale; without it the converter stops (exit code 4) |
+| `--paper-scale 100` | Scale denominator (100 for 1:100). Without it a vector PDF is scaled from its dimensions; if they cannot be measured it keeps the paper size, with a warning. For scans it is used when OCR cannot measure the scale; without it the converter stops (exit code 4) |
 | `--allow-unverified-scale` | When a scan's scale cannot be measured, write it at an assumed 1:100 instead of stopping (exit code 4, JSON `scale_verified: false`) |
 | `--mm-per-pixel X` | Measured scan calibration at the chosen `--dpi` |
 | `--dpi 124/186/248/300/372` | PDF scan processing resolution, default 248. Image files keep their own pixels and use their DPI tag when present, otherwise this value. Warns when the scan inside the PDF is below 200 ppi |

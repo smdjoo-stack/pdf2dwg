@@ -121,6 +121,16 @@ class Wiring(Base):
             {'before': '연관', 'after': '현관'}, {'before': '=', 'after': None}]})
         self.assertFalse(engine.learning_result([{'mode': 'raster'}])['available'])
 
+    def test_scale_and_turn_of_vector_pages(self):
+        got = engine.vector_facts([
+            {'page': 1, 'mode': 'vector', 'scale_source': 'dimensions', 'scale_ratio': 150.9, 'scale_standard': 150,
+             'scale_print_percent': -.6, 'scale_dimensions': [{}, {}, {}], 'scale_printed': [75, 150], 'turned_degrees': 90},
+            {'page': 2, 'mode': 'vector', 'scale_source': 'paper', 'scale_ratio': 1, 'scale_standard': None},
+            {'page': 3, 'mode': 'raster', 'scale_source': 'OCR consensus'}, {'page': 4, 'mode': 'vector'}])
+        self.assertEqual(got, [
+            {'page': 1, 'source': 'dimensions', 'scale': 150, 'print': -.6, 'count': 3, 'printed': [75, 150], 'turn': 90},
+            {'page': 2, 'source': 'paper', 'scale': 1, 'print': None, 'count': 0, 'printed': [], 'turn': 0}])
+
     def test_page_has_every_string_in_both_languages(self):
         page = (GUI / 'ui' / 'index.html').read_text(encoding='utf-8')
         ko, en = page[page.index('  ko: {'):page.index('  en: {')], page[page.index('  en: {'):page.index('const CAD')]
