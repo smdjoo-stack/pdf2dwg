@@ -1206,9 +1206,7 @@ def rapid_words(gray):
             tile=gray[y0:y0+size,x0:x0+size]
             if tile.size==0 or tile.min()>200:
                 continue
-            # No angle classifier: on small labels it turned the text 180 degrees (공부방 read as 운); tall boxes are
-            # turned 90 degrees below by our own re-read. Measured: learn-1229 evidence/A2/cls_check.txt.
-            result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=False,use_rec=True,text_score=0.)
+            result=engine(cv2.cvtColor(tile,cv2.COLOR_GRAY2BGR),use_det=True,use_cls=True,use_rec=True,text_score=0.)
             if tap is not None:
                 pred=np.asarray(tap.last[0] if isinstance(tap.last,(list,tuple)) else tap.last)
                 if pred.ndim==4:
