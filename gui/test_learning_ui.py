@@ -133,7 +133,8 @@ class Wiring(Base):
             self.assertEqual(missing, [], name)
         codes = [re.findall(r'^      (\w+): ', table[table.index('why: {'):], re.M) for table in (ko, en)]
         self.assertEqual(codes[0], codes[1])
-        self.assertGreaterEqual(len(codes[0]), 7)
+        self.assertEqual(set(codes[0]), {'worse_somewhere', 'contradicts_known_words', 'guard_set_missing',
+                                         'pack_unreadable', 'pack_unknown_version', 'pack_malformed'})
 
     def test_packaged_files(self):
         spec = (GUI / 'pdf2dwg_gui.spec').read_text(encoding='utf-8')

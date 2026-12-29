@@ -262,8 +262,7 @@ const T = {
     edits: (e) => `고친 글자 ${e.changed || 0}곳, 지운 글자 ${e.deleted || 0}곳, 새로 넣은 글자 ${e.added || 0}곳을 확인했습니다.`,
     why: {   // the converter's reason_code; a code that is not listed shows only the converter's own reason
       worse_somewhere: '적용하면 다른 도면의 글자가 더 틀리게 되어 적용하지 않았습니다.',
-      contradicts_known_words: '이미 맞는 것으로 확인된 낱말을 다른 말로 바꾸는 내용이 많습니다. 맞는 파일인지 확인해 주세요.',
-      fixes_no_known_error: '이 컴퓨터에서 알고 있는 틀린 글자를 고쳐 주는 규칙이 없습니다.',
+      contradicts_known_words: '이미 맞는 것으로 확인된 낱말을 다른 말로 바꾸는 내용이 들어 있습니다. 맞는 파일인지 확인해 주세요.',
       guard_set_missing: '배운 내용을 검사하는 파일이 없습니다. 프로그램을 다시 설치해 주세요.',
       pack_unreadable: '파일을 읽지 못했습니다. 이 프로그램에서 내보낸 규칙 파일인지 확인해 주세요.',
       pack_unknown_version: '이 프로그램이 아는 규칙 파일이 아닙니다.',
@@ -307,8 +306,7 @@ const T = {
     edits: (e) => `Found ${e.changed || 0} changed, ${e.deleted || 0} deleted and ${e.added || 0} added text(s).`,
     why: {
       worse_somewhere: 'It would make the text of other drawings worse, so it was not applied.',
-      contradicts_known_words: 'Many of the changes rewrite words that are known to be right. Please check that this is the right file.',
-      fixes_no_known_error: 'None of its rules corrects an error known on this computer.',
+      contradicts_known_words: 'It rewrites words that are known to be right. Please check that this is the right file.',
       guard_set_missing: 'The file used to check what is learned is missing. Please install the program again.',
       pack_unreadable: 'The file could not be read. Please check that it is a rules file exported by this program.',
       pack_unknown_version: 'This is not a rules file that this program knows.',
