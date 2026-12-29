@@ -36,7 +36,7 @@ SNAP_MAX_CONF = {'tesseract': .70, 'rapid': .90}
 FILTER_MIN_LABELS, FILTER_MIN_FALSE, FILTER_DROP_AT = 30, 8, .90
 FILTER_STEPS, FILTER_RATE, FILTER_L2 = 300, .5, 1e-3
 SELFCHECK_RULE_SUPPORT = 2         # a rule learned only from self-checks needs this many sightings
-RULE_MAX_DISTANCE = .6             # a correction rule must stay this close (edit distance / length) to what was read
+RULE_SUPPORT_HIGH_CONF = 2         # a rule rewrites a word read at or above SNAP_MAX_CONF only with this many cases
 NOTICE = {'id': 'new_style_no_truth',
           'ko': '이 도면을 고쳐서 다시 넣어 주시면 다음부터 더 정확해집니다.',
           'en': 'If you correct this drawing and give it back, the next conversions will be more accurate.'}
@@ -121,6 +121,26 @@ def close_enough(word, target):
     return distance(word, target) <= max(1, int(.2 * max(len(word), len(target))))
 
 
+def script_of(text):
+    t = re.sub(r'\s', '', text)
+    if t and all('가' <= c <= '힣' for c in t):
+        return 'hangul'
+    if t and all(c.isascii() and c.isalpha() for c in t):
+        return 'latin'
+    return 'mixed'
+
+
+def misread_like(read, true):
+    """A correction that looks like an OCR misreading (may become a rule): same script, length within one character,
+    and an edit distance (jamo for Hangul) of at most a third of the length. Anything else is a content edit: it stays
+    a truth (vocabulary, filter labels) and never becomes a rule (learn-1229 GO2 A2.3)."""
+    a, b = read.replace(' ', ''), true.replace(' ', '')
+    if not a or not b or script_of(a) != script_of(b) or script_of(a) == 'mixed' or abs(len(a) - len(b)) > 1:
+        return False
+    size = max(len(jamo(a)), len(jamo(b))) if script_of(a) == 'hangul' else max(len(a), len(b))
+    return distance(a, b) <= size / 3
+
+
 def vocab_word(text):
     """Truth texts that may enter the vocabulary: words with Hangul or with four or more Latin letters, no digit."""
     text = text.strip()
@@ -174,7 +194,7 @@ def load_guard_set(path=None):
     return data['cases']
 
 
-EMPTY_STATE = {'id': None, 'parent': None, 'vocab': [], 'rules': {}, 'filter': None}
+EMPTY_STATE = {'id': None, 'parent': None, 'vocab': [], 'rules': {}, 'support': {}, 'filter': None}
 
 
 class Store:
@@ -483,6 +503,7 @@ def apply_state(state, words, room_names):
     then the false-text filter (words a rule or snap just fixed, and dimension figures, are never filtered).
     Returns (new word dicts, applied changes, dropped indexes)."""
     rules = state.get('rules') or {}
+    support = state.get('support') or {}
     vocab = sorted(state.get('vocab') or [])
     vocab_set, rooms = set(vocab), set(room_names)
     out, applied, fixed = [], [], set()
@@ -490,7 +511,9 @@ def apply_state(state, words, room_names):
         word = dict(word)
         before = word['t']
         x, y, w, h = word['box']
-        if before in rules:
+        sure = norm_conf(word['conf'], word.get('eng', 'tesseract')) >= SNAP_MAX_CONF.get(word.get('eng'), .70)
+        if before in rules and (not sure or support.get(before, 1) >= RULE_SUPPORT_HIGH_CONF):
+            # a rule seen in one case only never rewrites a word the OCR was sure of (a wrong teach on a fresh store)
             word['t'] = rules[before]
             fixed.add(i)
             applied.append({'rule': f'rule:{before}->{rules[before]}', 'kind': 'rule', 'before': before,
@@ -579,7 +602,7 @@ def errors(s):
 
 def build_state(cases, room_names, source):
     """A candidate state from every accepted truth case. Deterministic: cases are taken sorted by id."""
-    votes, correct, kinds = {}, {}, {}
+    votes, correct, kinds, seen_in = {}, {}, {}, {}
     vocab = set()
     X, y = [], []
     for case in sorted(cases, key=lambda c: c['id']):
@@ -601,11 +624,12 @@ def build_state(cases, room_names, source):
                     votes.setdefault(value, {}).setdefault(truth, 0)
                     votes[value][truth] += 1
                     kinds.setdefault((value, truth), set()).add(case.get('source', 'teach'))
+                    seen_in.setdefault((value, truth), set()).add(case['id'])
             if layer != 'DIM_TEXT':
                 X.append(features([words[i]])[0])
                 y.append(0. if k in pairs else 1.)
     real_words = set(room_names) | {t['t'].strip() for case in cases for t in case['truths']}
-    rules = {}
+    rules, support = {}, {}
     for value in sorted(votes):
         ranked = sorted(votes[value].items(), key=lambda kv: (-kv[1], kv[0]))
         truth, count = ranked[0]
@@ -617,15 +641,16 @@ def build_state(cases, room_names, source):
             continue                                 # a real word (room name, or a true text elsewhere) is never rewritten
         if 'teach' not in kinds[(value, truth)] and count < SELFCHECK_RULE_SUPPORT:
             continue
-        if distance(value, truth) > RULE_MAX_DISTANCE * max(len(jamo(value)), len(jamo(truth))):
-            continue                                 # far from what was read: a pairing slip, not a misread
+        if not misread_like(value, truth):
+            continue                                 # a content edit or a pairing slip, not a misread
         if re.search(r'\d', value + truth):
             continue                                 # figures differ on every drawing: never a fixed rule
         if value in truth.split() or truth in value.split():
             continue                                 # one word of a longer label (천장 of 천장 도장): a split, not a misread
         rules[value] = truth
+        support[value] = len(seen_in[(value, truth)])
     model = train_filter(np.array(X).reshape(-1, len(FEATURES)), y) if X else None
-    return {'vocab': sorted(vocab), 'rules': rules, 'filter': model, 'source': source,
+    return {'vocab': sorted(vocab), 'rules': rules, 'support': support, 'filter': model, 'source': source,
             'cases': sorted(c['id'] for c in cases)}
 
 
@@ -647,9 +672,9 @@ def tiers(candidate):
         yield 'rules-only', {**candidate, 'filter': None, 'vocab': []}
 
 
-def guard(candidate, active, cases, guard_cases, trigger_ids, room_names):
+def guard(candidate, active, cases, guard_cases, trigger_ids, room_names, need_fix=True):
     """Candidate passes when it is not worse than the active state on every stored case and every guard-set case,
-    and fixes at least one error of the triggering case(s)."""
+    and (need_fix) fixes at least one error of the triggering case(s)."""
     worse, fixed, rows = [], 0, []
     for group, items in (('stored', cases), ('guard', guard_cases)):
         for case in items:
@@ -659,7 +684,7 @@ def guard(candidate, active, cases, guard_cases, trigger_ids, room_names):
                 worse.append(case['id'])
             if case['id'] in trigger_ids:
                 fixed += max(0, a - c)
-    return {'ok': not worse and fixed >= 1, 'worse': worse, 'fixed': fixed, 'cases': len(rows),
+    return {'ok': not worse and (fixed >= 1 or not need_fix), 'worse': worse, 'fixed': fixed, 'cases': len(rows),
             'errors_active': sum(r['active'] for r in rows), 'errors_candidate': sum(r['candidate'] for r in rows)}
 
 
@@ -776,6 +801,13 @@ def import_pack(store, path, room_names, guard_cases=None):
             isinstance(v, str) for v in vocab):
         return coded({'verdict': 'rejected', 'reason_code': 'pack_malformed', 'reason': 'pack content malformed'},
                      before)
+    known = set(room_names) | {t['t'].strip() for c in store.cases('accepted') for t in c['truths']}
+    bad = [f'{k}->{v}' for k, v in sorted(rules.items()) if k in known or not misread_like(k, v)]
+    if bad:
+        # the same test as for a teach: a rule may only fix a misreading, never rewrite a word known to be right
+        return coded({'verdict': 'rejected', 'reason_code': 'contradicts_known_words',
+                      'reason': f'{len(bad)} rule(s) rewrite known words or are no misreading: {", ".join(bad[:5])}'},
+                     before)
     model = pack.get('filter')
     if model is not None and not (isinstance(model, dict) and model.get('features') == list(FEATURES)):
         return coded({'verdict': 'rejected', 'reason_code': 'pack_malformed',
@@ -788,22 +820,24 @@ def import_pack(store, path, room_names, guard_cases=None):
                           'reason': f'guard set missing: {exc}'}, before)
     active = store.active()
     candidate = {'vocab': sorted(set(active['vocab']) | set(vocab)), 'rules': {**rules, **active['rules']},
+                 'support': dict(active.get('support') or {}),
                  'filter': active.get('filter') or model, 'source': 'pack', 'cases': active.get('cases', [])}
     cases = store.cases('accepted')
     every = {c['id'] for c in cases} | {c['id'] for c in guard_cases}
     for tier, cand in tiers(candidate):
-        verdict = guard(cand, active, cases, guard_cases, every, room_names)
+        # a pack has no errors of its own that triggered it: not worse anywhere is enough (GO2 A2.3)
+        verdict = guard(cand, active, cases, guard_cases, every, room_names, need_fix=False)
         if verdict['ok']:
             sid = store.activate(cand, {**verdict, 'tier': tier})
-            return coded({'verdict': 'accepted', 'reason_code': 'fixes_errors',
-                          'reason': f'fixes {verdict["fixed"]} error(s) and is worse nowhere', 'state': sid,
+            fixed = verdict['fixed']
+            return coded({'verdict': 'accepted', 'reason_code': 'fixes_errors' if fixed else 'not_worse',
+                          'reason': f'fixes {fixed} error(s) and is worse nowhere' if fixed else
+                          'worse nowhere; fixes no error seen on this computer yet', 'state': sid,
                           'tier': tier, 'guard': verdict}, before, dict(cand['rules']))
     first = guard(candidate, active, cases, guard_cases, every, room_names)
-    reason = (f'worse on {len(first["worse"])} case(s)' if first['worse']
-              else 'fixes no known error on this computer')
+    reason = f'worse on {len(first["worse"])} case(s)'
     store.log('rejected', source='pack', reason=reason)
-    return coded({'verdict': 'rejected', 'reason_code': 'worse_somewhere' if first['worse'] else 'fixes_no_known_error',
-                  'reason': reason, 'guard': first}, before)
+    return coded({'verdict': 'rejected', 'reason_code': 'worse_somewhere', 'reason': reason, 'guard': first}, before)
 
 
 # ---------------------------------------------------------------- one conversion (record + apply)

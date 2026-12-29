@@ -28,11 +28,12 @@ def truth(t, x, y, h=20):
 
 
 def case(cid, pairs, source='teach', extra_words=()):
-    """pairs: (read, true, x, y[, conf]); read None = missed, true None = false text."""
+    """pairs: (read, true, x, y[, conf]); read None = missed, true None = false text. Default conf: 95 for a right
+    read, 80 for a misread (below the RapidOCR keep limit .90: a rule from one case may rewrite it; learn-1229 A2.3)."""
     words, truths = list(extra_words), []
     for p in pairs:
         read, true, x, y = p[:4]
-        conf = p[4] if len(p) > 4 else 95.
+        conf = p[4] if len(p) > 4 else (80. if read is not None and true is not None and read != true else 95.)
         if read is not None:
             words.append(word(read, x, y, conf))
         if true is not None:
@@ -323,6 +324,55 @@ class GuardTests(Base):
             self.assertIn(r['code'], L.CODES)
             self.assertNotIn(' ', r['reason_code'])
 
+    def test_wrong_teach_on_a_fresh_store_changes_no_output(self):
+        # learn-1229 A2.3: words read right and sure (conf 95) "corrected" into wrong ones: misread-like swaps of real
+        # words (가족실 -> 가족신, 드레스룸 -> 드레스름) and content edits (알파룸 -> 회의실, 서재 -> 작업실 2층)
+        store = self.store()
+        guard = self.guard_cases()
+        held = case('held', [('가족실', '가족실', 100, 100), ('드레스룸', '드레스룸', 400, 100), ('알파룸', '알파룸', 700, 100),
+                             ('서재', '서재', 100, 400)])
+        def outputs():
+            state = store.active()
+            return [[w['t'] for w in L.apply_state(state, L.emit_words(c), ROOMS)[0]] for c in [held, *guard]]
+        before = outputs()
+        wrong = case('teach-wrong', [('가족실', '가족신', 100, 100, 95.), ('드레스룸', '드레스름', 400, 100, 95.),
+                                     ('알파룸', '회의실', 700, 100, 95.), ('서재', '작업실 2층', 100, 400, 95.)])
+        result = L.learn(store, [wrong], ROOMS, 'teach:wrong', guard)
+        self.assertIn(result['code'], ('kept', 'rejected'), result)
+        self.assertEqual(outputs(), before)
+        state = L.build_state([wrong], ROOMS, 'x')
+        self.assertEqual(state['rules'], {'가족실': '가족신', '드레스룸': '드레스름'})   # content edits are no rules
+        self.assertEqual(state['support'], {'가족실': 1, '드레스룸': 1})
+
+    def test_misread_like_and_support(self):
+        self.assertTrue(L.misread_like('연관', '현관'))
+        self.assertTrue(L.misread_like('파우더롬', '파우더룸'))
+        self.assertFalse(L.misread_like('알파룸', '회의실'))         # content edit
+        self.assertFalse(L.misread_like('거실', '거실 A'))           # script / length
+        self.assertFalse(L.misread_like('EV', '엘리베이터'))
+        self.assertFalse(L.misread_like('창고', '창고실 1'))
+        # a rule seen in two cases rewrites also a sure read; seen in one, only an unsure read
+        state = L.build_state([case('t1', [('파우더롬', '파우더룸', 100, 100)]),
+                               case('t2', [('파우더롬', '파우더룸', 100, 100)])], ROOMS, 'x')
+        self.assertEqual(state['support'], {'파우더롬': 2})
+        sure = [word('파우더롬', 100, 100, 99.)]
+        self.assertEqual(L.apply_state(state, sure, ROOMS)[0][0]['t'], '파우더룸')
+        one = {**state, 'support': {'파우더롬': 1}}
+        self.assertEqual(L.apply_state(one, sure, ROOMS)[0][0]['t'], '파우더롬')
+        self.assertEqual(L.apply_state(one, [word('파우더롬', 100, 100, 80.)], ROOMS)[0][0]['t'], '파우더룸')
+
+    def test_pack_not_worse_is_enough_and_known_words_are_refused(self):
+        store = self.store()
+        pack = self.root.parent / 'pack.json'
+        L.atomic_write_json(pack, {'kind': 'pdf2dwg-learning-pack', 'schema': L.SCHEMA, 'from_state': 's0001',
+                                   'vocab': ['파우더룸'], 'rules': {'파우더롬': '파우더룸'}, 'filter': None})
+        result = L.import_pack(store, pack, ROOMS, self.guard_cases())
+        self.assertEqual((result['code'], result['reason_code'], result['rules_added']), ('accepted', 'not_worse', 1))
+        L.atomic_write_json(pack, {'kind': 'pdf2dwg-learning-pack', 'schema': L.SCHEMA, 'from_state': 's0001',
+                                   'vocab': [], 'rules': {'알파룸': '회의실'}, 'filter': None})
+        result = L.import_pack(L.Store.open(self.root.parent / 'o2')[0], pack, ROOMS, self.guard_cases())
+        self.assertEqual((result['code'], result['reason_code']), ('rejected', 'contradicts_known_words'))
+
 
 class GuardSetTests(unittest.TestCase):
     def test_bundled_guard_set(self):
@@ -360,7 +410,7 @@ class SessionTests(Base):
         session = L.Session(store, False, ROOMS, Word, 'ab' * 32, {'mode': 'auto'}, 'all')
         self.assertRegex(session.guid, r'^\{[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$')
         session.begin_page(1, 'raster')
-        ws = [Word('연관', (100, 100, 44, 20), 90.), Word('거실', (400, 100, 44, 20), 95.), Word('xyz', (900, 900, 20, 20), 99.),
+        ws = [Word('연관', (100, 100, 44, 20), 85.), Word('거실', (400, 100, 44, 20), 95.), Word('xyz', (900, 900, 20, 20), 99.),
               Word('=', (950, 900, 20, 20), 99.)]
         session.ocr(ws[:2], ['rapid', 'rapid'], [(ws[2], 'tesseract', 'script'), (ws[3], 'tesseract', 'veto')],
                     lambda box: .8)
