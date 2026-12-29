@@ -243,6 +243,16 @@ class GuardTests(Base):
         log = (self.root / 'log.jsonl').read_text(encoding='utf-8')
         self.assertIn('"rejected"', log)
 
+    def test_teach_that_rewrites_known_words_is_rejected(self):
+        store = self.store()
+        L.learn(store, [case('teach-k', [('가족실', '가족실', 100, 100), (None, '세탁실', 400, 100)])], ROOMS, 'teach:k',
+                self.guard_cases())
+        wrong = case('teach-w', [('가족실', '가족신', 100, 100), ('세탁실', '세탁신', 400, 100), ('드레숨', '드레스룸', 700, 100)])
+        result = L.learn(store, [wrong], ROOMS, 'teach:w', self.guard_cases())
+        self.assertEqual(result['verdict'], 'rejected', result)
+        self.assertIn('contradicts 2 of 3', result['reason'])
+        self.assertEqual([c['id'] for c in store.cases('rejected')], ['teach-w'])
+
     def test_candidate_that_fixes_nothing_keeps_the_truth_but_no_new_state(self):
         store = self.store()
         result = L.learn(store, [case('teach-c', [('거실', '거실', 100, 100), (None, '드레스룸', 400, 100)])], ROOMS,

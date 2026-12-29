@@ -629,6 +629,15 @@ def build_state(cases, room_names, source):
             'cases': sorted(c['id'] for c in cases)}
 
 
+def corrections(case):
+    """(read, true) for every emitted text of a case whose paired truth differs from what was read."""
+    words = emit_words(case)
+    chosen = select(words)
+    emitted = [(text, *centre(words[i])) for i, text, _ in chosen]
+    return [(emitted[i][0], case['truths'][j]['t']) for i, j in match(emitted, case['truths'])
+            if emitted[i][0] != case['truths'][j]['t']]
+
+
 def tiers(candidate):
     """The full candidate first, then smaller ones: without the filter, then rules only."""
     yield 'full', candidate
@@ -668,6 +677,21 @@ def learn(store, new_cases, room_names, source, guard_cases=None):
         store.save_case({**case, 'status': 'pending'})
     old = store.cases('accepted')
     new_ids = {c['id'] for c in new_cases}
+    known = set(room_names) | {t['t'].strip() for c in old if c['id'] not in new_ids for t in c['truths']}
+    changed, against = 0, []
+    for case in new_cases:
+        for value, truth in corrections(case):
+            changed += 1
+            if value in known:
+                against.append(f'{value}->{truth}')
+    if against and len(against) * 2 > changed:
+        # Most of the corrections rewrite words already known to be right: a wrong or mismatched file.
+        for cid in sorted(new_ids):
+            store.set_case_status(cid, 'rejected')
+        reason = f'contradicts {len(against)} of {changed} correction(s) with known words: {", ".join(against[:5])}'
+        store.log('rejected', source=source, reason=reason, cases=sorted(new_ids))
+        return {'verdict': 'rejected', 'reason': reason, 'state': store.meta['active'],
+                'seconds': round(time.perf_counter() - start, 3)}
     pool = [c for c in old if c['id'] not in new_ids] + [{**c, 'status': 'pending'} for c in new_cases]
     active = store.active()
     candidate = build_state(pool, room_names, source)
