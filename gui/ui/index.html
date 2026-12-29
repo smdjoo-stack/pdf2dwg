@@ -257,7 +257,7 @@ const T = {
     learnFailed: '이번 요청을 처리하지 못했습니다. 변환에는 영향이 없습니다.', engineSays: '프로그램 메시지: ',
     teachAccepted: '고쳐 주신 내용을 배웠습니다.', teachKept: '고쳐 주신 내용을 받아 두었습니다. 새 규칙은 아직 없고, 다음에 배울 때 함께 씁니다.',
     teachRejected: '이번 내용은 배우지 않았습니다. 지금까지 배운 내용은 그대로입니다.', teachUnusable: '이 파일로는 배울 수 없습니다.',
-    added: (a) => `규칙 ${a.rules}개, 낱말 ${a.vocab}개가 늘었습니다.`, addedRules: (n) => n ? `규칙 ${n}개가 늘었습니다.` : '늘어난 규칙은 없습니다.', finished: '처리했습니다.',
+    added: (a) => `규칙 ${a.rules}개, 낱말 ${a.vocab}개가 늘었습니다.`, answered: '프로그램이 다음과 같이 답했습니다.',
     importAccepted: '규칙을 가져왔습니다.', importRejected: '이 규칙 파일은 가져오지 않았습니다. 지금까지 배운 내용은 그대로입니다.',
     edits: (e) => `고친 글자 ${e.changed || 0}곳, 지운 글자 ${e.deleted || 0}곳, 새로 넣은 글자 ${e.added || 0}곳을 확인했습니다.`,
     why: {   // the converter's reason_code; a code that is not listed shows only the converter's own reason
@@ -302,7 +302,7 @@ const T = {
     learnFailed: 'This request could not be completed. Conversion is not affected.', engineSays: 'Program message: ',
     teachAccepted: 'It has learned from your corrections.', teachKept: 'Your corrections were kept. They make no new rule yet and will be used the next time it learns.',
     teachRejected: 'Nothing was learned from this file. What was learned before is unchanged.', teachUnusable: 'This file cannot be used for teaching.',
-    added: (a) => `${a.rules} rule(s) and ${a.vocab} word(s) were added.`, addedRules: (n) => n ? `${n} rule(s) were added.` : 'No rules were added.', finished: 'Done.',
+    added: (a) => `${a.rules} rule(s) and ${a.vocab} word(s) were added.`, answered: 'The program answered as follows.',
     importAccepted: 'The rules were imported.', importRejected: 'This rules file was not imported. What was learned before is unchanged.',
     edits: (e) => `Found ${e.changed || 0} changed, ${e.deleted || 0} deleted and ${e.added || 0} added text(s).`,
     why: {
@@ -428,6 +428,12 @@ function changeText(before, after) {
   return before ? `${before} → ${after}` : `${after} (${t('restored')})`;
 }
 
+// The notice asks for a corrected drawing: it goes once one was given back and taken.
+function taughtNow() {
+  const r = said && said.kind === 'teach' && said.data && said.data.result;
+  return !!r && ['accepted', 'kept'].includes(r.code || r.verdict);
+}
+
 function drawResultLearning(r, notes, actions) {
   const box = $('resLearn'), l = r.learning;
   box.innerHTML = '';
@@ -435,7 +441,7 @@ function drawResultLearning(r, notes, actions) {
     add(box, 'p', t('learnBroken')); add(box, 'p', t('learnBrokenMore'));
     return;
   }
-  if (l.notice && learn.on) add(notes, 'div', l.notice[lang] || l.notice.ko || l.notice.en || '', 'note');
+  if (l.notice && learn.on && !taughtNow()) add(notes, 'div', l.notice[lang] || l.notice.ko || l.notice.en || '', 'note');
   const s = learn.status, line = add(box, 'p');
   line.append((s && !s.error ? t('learnCount')(s) : t('learn')) + ' · ' + t('learnApplied')(l.applied.length) + ' ');
   if (l.applied.length) {
@@ -497,14 +503,15 @@ function wording(kind, d) {
   const other = r.reason || r.message || r.message_ko, verdict = r.code || r.verdict;
   const more = [];
   if (r.edits) more.push(t('edits')(r.edits));
-  // the converter's own count when it gives one, else the difference of its status before and after
-  if (verdict === 'accepted' && typeof r.rules_added === 'number') more.push(t('addedRules')(r.rules_added));
-  else if (verdict === 'accepted' && d.added && (d.added.rules || d.added.vocab)) more.push(t('added')(d.added));
+  // rules: the converter's own count when it gives one, else (as for words) its status before and after
+  const n = { ...(d.added || { rules: 0, vocab: 0 }) };
+  if (typeof r.rules_added === 'number') n.rules = r.rules_added;
+  if (verdict === 'accepted' && (n.rules || n.vocab)) more.push(t('added')(n));
   if (own || why) more.push(own || why);
   if (!own && other) more.push(t('engineSays') + other);
   const heads = kind === 'import' ? { accepted: 'importAccepted', rejected: 'importRejected' }
     : { accepted: 'teachAccepted', kept: 'teachKept', rejected: 'teachRejected', unmatched: 'teachUnusable', unreadable: 'teachUnusable' };
-  return { head: t(heads[verdict] || 'finished'), more };
+  return { head: t(verdict === 'failed' ? 'learnFailed' : heads[verdict] || 'answered'), more };
 }
 
 function clearSaid() { if (!learnBusy) { said = null; drawLearning(); } }
