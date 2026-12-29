@@ -58,6 +58,19 @@ jobs:
         run: |
           set -e
           T="$RUNNER_TEMP/fresh"; mkdir -p "$T/profile" "$T/app" "$T/out 결과"
+          # diagnostics on any exit (pass or fail): print every log, list the fake profile, keep outputs for upload
+          diag() {
+            for f in "$T"/*.log; do echo "::group::$f"; cat "$f" || true; echo "::endgroup::"; done
+            echo "::group::files under the fake profile"; /usr/bin/find "$T/profile" -maxdepth 6 | /usr/bin/head -200 || true; echo "::endgroup::"
+            if [ "$RUNNER_OS" = Windows ]; then
+              echo "::group::WebView2 runtime (registry)"
+              MSYS_NO_PATHCONV=1 /c/Windows/system32/reg.exe query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' /v pv || echo "machine-wide WebView2 runtime key not found"
+              MSYS_NO_PATHCONV=1 /c/Windows/system32/reg.exe query 'HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' /v pv || echo "per-user WebView2 runtime key not found"
+              echo "::endgroup::"
+            fi
+            mkdir -p dist/fresh-diag && cp -r "$T"/*.log "$T/out 결과" "$T/out normal" dist/fresh-diag/ || true
+          }
+          trap diag EXIT
           cp demo/plan.pdf "$T/도면 예시.pdf"
           if [ "$RUNNER_OS" = Windows ]; then
             powershell -NoProfile -Command "Expand-Archive -Path dist/${{ matrix.zip }} -DestinationPath '$T/app'"
@@ -100,9 +113,12 @@ jobs:
           cp "$T/out normal/engine.json" dist/engine-normal.json
           cp "$T"/*.log "$T/out 결과/engine.json" dist/
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ${{ matrix.zip }}
+          retention-days: 3
           path: |
+            dist/fresh-diag/
             dist/${{ matrix.zip }}
             dist/*.log
             dist/engine.json
