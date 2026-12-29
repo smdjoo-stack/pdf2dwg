@@ -233,7 +233,7 @@ const T = {
     dropBig: 'PDF 또는 도면 그림을 여기에 끌어 놓으세요', dropSmall: '또는 눌러서 파일 고르기 · PDF, PNG, JPG, TIFF',
     dropChange: '다른 파일로 바꾸려면 다시 누르거나 끌어 놓으세요',
     advanced: '고급 설정 (보통은 그대로 두세요)', scale: '축척', scaleAuto: '자동 — 도면의 치수로 재기 (권장)',
-    scaleCustom: '직접 입력', scaleUnknown: '모름 — 1:100으로 가정', scaleHint: '스캔은 자동으로 치수를 읽어 잽니다. 벡터 PDF는 축척을 고르면 실제 크기(mm)로, 자동이면 종이 크기 그대로 옮깁니다.',
+    scaleCustom: '직접 입력', scaleUnknown: '모름 — 1:100으로 가정', scaleHint: '자동은 도면의 치수로 축척을 재서 실제 크기(mm)로 옮깁니다. 재지 못하면 벡터 PDF는 종이 크기 그대로 옮기고, 스캔은 축척을 골라 달라고 알려 드립니다.',
     layers: '레이어', layersAuto: 'PDF 레이어·색깔별로 나누기 (권장)', layersSingle: '한 레이어에 모두',
     saveTo: '저장 위치', chooseFolder: '폴더 고르기…', sameFolder: '원본과 같은 폴더로', sameFolderNote: '원본 파일과 같은 폴더',
     format: '만들 파일', formatBoth: 'DWG + DXF', formatDxf: 'DXF만',
@@ -243,6 +243,11 @@ const T = {
     openFolder: '결과 폴더 열기', another: '다른 파일 변환', retry: '다시 변환', chooseScale: '축척 고르기',
     dwgMissing: 'DWG 변환 프로그램이 없어 DXF로만 저장했습니다. DXF는 AutoCAD에서 그대로 열립니다. DWG도 만들려면 무료 <a data-url="oda">ODA File Converter</a>를 설치한 뒤 다시 변환하세요.',
     scaleAssumed: '축척을 재지 못해 1:100으로 가정했습니다. CAD에서 길이를 아는 두 점으로 크기를 맞춘 뒤 사용하세요.',
+    vecDims: (v) => `축척 1:${v.scale} - 도면의 치수 ${v.count}개로 쟀습니다.`,
+    vecPrint: (v) => `축척 1:${v.scale} - 인쇄가 약 ${v.off} % ${v.print < 0 ? '작아' : '커서'} 치수에 맞췄습니다.`,
+    vecUser: (v) => `축척 1:${v.scale} - 고르신 축척입니다.`,
+    vecPaper: (v) => `축척을 재지 못해 종이 크기 그대로 옮겼습니다.${v.printed.length ? ` 도면에 적힌 축척: ${v.printed.map((n) => `1:${n}`).join(', ')}.` : ''} 고급 설정에서 축척을 고르고 다시 변환하면 실제 크기가 됩니다.`,
+    vecTurn: '누워 있던 도면을 바로 세웠습니다.', vecPage: (n) => `${n}쪽: `,
     starting: '준비 중',
     learn: '학습', learnOn: '쓰면서 배우기 (권장)',
     learnHint: '고친 도면을 넣어 주시거나 새로운 모양의 도면을 만나면 배웁니다. 배운 내용은 이 컴퓨터에만 저장합니다.',
@@ -277,7 +282,7 @@ const T = {
     dropBig: 'Drop a PDF or a drawing image here', dropSmall: 'or click to choose a file · PDF, PNG, JPG, TIFF',
     dropChange: 'Click or drop again to use another file',
     advanced: 'Advanced settings (usually leave as they are)', scale: 'Scale', scaleAuto: 'Automatic — measured from the dimensions (recommended)',
-    scaleCustom: 'Enter a scale', scaleUnknown: 'Unknown — assume 1:100', scaleHint: 'Scans: measured from the dimensions automatically. Vector PDFs: a chosen scale gives real size (mm); automatic keeps paper size.',
+    scaleCustom: 'Enter a scale', scaleUnknown: 'Unknown — assume 1:100', scaleHint: 'Automatic measures the scale from the dimensions and gives real size (mm). If that fails, a vector PDF keeps its paper size, and for a scan you are asked to choose the scale.',
     layers: 'Layers', layersAuto: 'By PDF layer or colour (recommended)', layersSingle: 'All on one layer',
     saveTo: 'Save to', chooseFolder: 'Choose folder…', sameFolder: 'Same folder as the file', sameFolderNote: 'Same folder as the input file',
     format: 'Files to make', formatBoth: 'DWG + DXF', formatDxf: 'DXF only',
@@ -287,6 +292,11 @@ const T = {
     openFolder: 'Open result folder', another: 'Convert another file', retry: 'Convert again', chooseScale: 'Choose scale',
     dwgMissing: 'No DWG converter was found, so only the DXF was saved. AutoCAD opens DXF directly. To get DWG too, install the free <a data-url="oda">ODA File Converter</a> and convert again.',
     scaleAssumed: 'The scale could not be measured, so 1:100 was assumed. Fix the size in CAD with two points of known distance.',
+    vecDims: (v) => `Scale 1:${v.scale} - measured from ${v.count} dimensions on the drawing.`,
+    vecPrint: (v) => `Scale 1:${v.scale} - the print is about ${v.off} % ${v.print < 0 ? 'small' : 'large'}; sizes follow the dimensions.`,
+    vecUser: (v) => `Scale 1:${v.scale} - as you chose.`,
+    vecPaper: (v) => `The scale could not be measured, so the drawing keeps its paper size.${v.printed.length ? ` Scale written on the drawing: ${v.printed.map((n) => `1:${n}`).join(', ')}.` : ''} Choose the scale under Advanced settings and convert again for real size.`,
+    vecTurn: 'The drawing was not upright and has been turned.', vecPage: (n) => `Page ${n}: `,
     starting: 'Starting',
     learn: 'Learning', learnOn: 'Learn while in use (recommended)',
     learnHint: 'It learns when you give back a corrected drawing or when it meets a new style of drawing. What it learns stays on this computer.',
@@ -397,6 +407,8 @@ function showResult(r) {
       d.innerHTML = n === 'dwg_missing' ? t('dwgMissing') : t('scaleAssumed');
       notes.appendChild(d);
     }
+    const said = vectorLine(r.vector || []);
+    if (said) add(notes, 'div', said, 'note');
     actions.appendChild(button(t('openFolder'), () => api().reveal(r.dwg || r.dxf), true));
     actions.appendChild(button(t('another'), () => { api().pick_file(); }));
   } else {
@@ -412,6 +424,18 @@ function showResult(r) {
   $('resLearn').hidden = !(r.ok && r.learning);
   if (r.ok && r.learning) drawResultLearning(r, notes, actions);
   notes.querySelectorAll('a[data-url]').forEach((a) => a.onclick = () => api().open_url(a.dataset.url));
+}
+
+// One line about the scale and the turn of vector pages; pages that say the same are not repeated.
+function vectorLine(pages) {
+  const say = (v) => {
+    const scale = v.source === 'paper' ? t('vecPaper')(v) : v.source === 'user' ? t('vecUser')(v)
+      : v.print ? t('vecPrint')({ ...v, off: Math.abs(v.print).toFixed(1) }) : t('vecDims')(v);
+    return scale + (v.turn ? ' ' + t('vecTurn') : '');
+  };
+  const lines = pages.map(say);
+  if (new Set(lines).size <= 1) return lines[0] || '';
+  return pages.map((v, i) => t('vecPage')(v.page) + lines[i]).join(' ');
 }
 
 function add(parent, tag, text, cls) {

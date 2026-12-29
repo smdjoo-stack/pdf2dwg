@@ -662,6 +662,8 @@ class PageData:
     path_styles: list = None   # per path: {'ocg': PDF layer name or None, 'rgb': (r,g,b) or None, 'width_pt': float}
     span_layers: list = None   # per span: PDF layer (optional content group) name or None
     span_boxes: list = None    # per span: (x0, y0, x1, y1) display points; only when the source was asked for them
+    span_runs: list = None     # per span: (advance end, visible start, visible end) display points on the baseline, or
+                               # None when unknown; only when the source was asked for them (want_runs)
 
 
 def weighted_ppi(samples):
@@ -672,7 +674,16 @@ def weighted_ppi(samples):
     return (sum(x*a for x, _, a in samples)/total, sum(y*a for _, y, a in samples)/total)
 
 
+def box_advance(wide, high, cos, sin):
+    """Length along the text direction of a rotated text box, from its upright bounds; None near 45 degrees."""
+    c, s = abs(cos), abs(sin)
+    det = c*c-s*s
+    return (wide*c-high*s)/det if abs(det) >= .2 else None
+
+
 class MuPdfSource:
+    want_runs = False
+
     def __init__(self, path):
         import pymupdf
         self.lib = pymupdf
@@ -710,13 +721,19 @@ class MuPdfSource:
                 else:
                     items.append(('?',))
             paths.append(items)
-        spans = []
+        spans, runs = [], []
         for block in page.get_text('dict')['blocks']:
             for line in block.get('lines',[]):
                 dx,dy = line['dir']
                 for span in line['spans']:
                     spans.append((span['text'], span['size'], p(pymupdf.Point(span['origin'])),
                                   math.degrees(math.atan2(-dy,dx))-page.rotation))
+                    if self.want_runs:
+                        bx0, by0, bx1, by1 = span['bbox']
+                        length = box_advance(bx1-bx0, by1-by0, dx, dy)
+                        ox, oy = span['origin']
+                        end = None if length is None else p(pymupdf.Point(ox+dx*length, oy+dy*length))
+                        runs.append(None if end is None else (end, p(pymupdf.Point(ox, oy)), end))
         infos = page.get_image_info()
         boxes = [pymupdf.Rect(im['bbox']) & page.rect for im in infos]
         coverage = sum(b.get_area() for b in boxes)/max(page.rect.get_area(),1)
@@ -730,11 +747,13 @@ class MuPdfSource:
             pix = page.get_pixmap(dpi=dpi,colorspace=pymupdf.csGRAY,alpha=False)
             return np.frombuffer(pix.samples,dtype=np.uint8).reshape(pix.height,pix.width)
         return PageData(page.rect.height, page.rect.width, paths, spans, coverage,
-                        bool(page.get_text().strip()), render, weighted_ppi(samples))
+                        bool(page.get_text().strip()), render, weighted_ppi(samples),
+                        span_runs=runs if self.want_runs else None)
 
 
 class PdfiumSource:
     want_boxes = False    # the self-check (learning) sets this to get the bounds of every text span
+    want_runs = False     # text joining and the scale from dimensions need where every span starts and ends
 
     def __init__(self, path):
         import pypdfium2
@@ -786,7 +805,8 @@ class PdfiumSource:
             return (fs.a, fs.b, fs.c, fs.d, fs.e, fs.f)
         textpage = page.get_textpage()
         paths, spans, image_area, samples = [], [], 0., []
-        path_styles, span_layers, span_boxes = [], [], []
+        path_styles, span_layers, span_boxes, span_runs = [], [], [], []
+        char_runs = self.char_runs(textpage, display) if self.want_runs else {}
         wchar = ctypes.POINTER(ctypes.c_ushort)
         def utf16(fn, *args):
             length, buffer = ctypes.c_ulong(), ctypes.create_string_buffer(512)
@@ -838,6 +858,8 @@ class PdfiumSource:
                     scale = math.sqrt(abs(m[0]*m[3]-m[1]*m[2]))
                     spans.append((value, size.value*scale, display(m[4], m[5]),
                                   math.degrees(math.atan2(m[1], m[0]))-rotation))
+                    if self.want_runs:
+                        span_runs.append(char_runs.get(ctypes.cast(obj, ctypes.c_void_p).value))
                     if self.want_boxes:
                         bl, bb, br, bt = (ctypes.c_float() for _ in range(4))
                         raw.FPDFPageObj_GetBounds(obj, bl, bb, br, bt)
@@ -890,7 +912,34 @@ class PdfiumSource:
             bitmap = page.render(scale=dpi/72, grayscale=True)
             return np.ascontiguousarray(bitmap.to_numpy())
         return PageData(height, width, paths, spans, image_area/max(width*height, 1), has_text, render,
-                        weighted_ppi(samples), path_styles, span_layers, span_boxes if self.want_boxes else None)
+                        weighted_ppi(samples), path_styles, span_layers, span_boxes if self.want_boxes else None,
+                        span_runs if self.want_runs else None)
+
+    def char_runs(self, textpage, display):
+        """{text object address: (advance end, visible start, visible end)} from the character boxes."""
+        import ctypes
+        raw, runs = self.raw, {}
+        box, x, y = raw.FS_RECTF(), ctypes.c_double(), ctypes.c_double()
+        for i in range(raw.FPDFText_CountChars(textpage)):
+            obj = raw.FPDFText_GetTextObject(textpage, i)
+            if not obj or not raw.FPDFText_GetLooseCharBox(textpage, i, box) \
+                    or not raw.FPDFText_GetCharOrigin(textpage, i, x, y):
+                continue
+            angle = -raw.FPDFText_GetCharAngle(textpage, i)      # PDFium counts clockwise
+            cos, sin = math.cos(angle), math.sin(angle)
+            length = box_advance(abs(box.right-box.left), abs(box.top-box.bottom), cos, sin)
+            if length is None:
+                continue
+            start, end = display(x.value, y.value), None
+            # The box of a rotated character starts at its origin: the direction with the box centre on its side.
+            side = ((box.left+box.right)/2-x.value)*cos+((box.top+box.bottom)/2-y.value)*sin
+            length = math.copysign(length, side)
+            end = display(x.value+cos*length, y.value+sin*length)
+            seen = chr(raw.FPDFText_GetUnicode(textpage, i)).strip() != ''
+            key = ctypes.cast(obj, ctypes.c_void_p).value
+            old = runs.get(key)
+            runs[key] = (end, (old and old[1]) or (start if seen else None), end if seen else (old and old[2]))
+        return runs
 
 
 class ImageSource:
@@ -1094,6 +1143,341 @@ def vector_page(msp,page,paths,scale,x_offset):
                 'rotation':rotation}).set_placement(point(origin))
     return page.width*factor, {'unsupported_path_items':skipped,'mm_per_pdf_point':factor,'vector_entities':counts,
                                'pdf_layers_used':sorted({s['ocg'] for s in styles if s and s.get('ocg')})}
+
+
+# ---- Vector pages: join text pieces, measure the scale from the dimensions, turn the drawing upright. ----
+# Every length is on paper; text height h is the height written to the DXF (0.72 x font size).
+
+STANDARD_SCALES = (1, 2, 5, 10, 20, 25, 30, 40, 50, 60, 75, 80, 100, 120, 125, 150, 200, 250, 300, 400, 500, 600, 800,
+                   1000, 1200, 2000, 2500, 3000, 5000, 6000, 10000)
+CAP = .72
+
+
+@dataclass
+class TextRun:
+    text: str
+    size: float
+    origin: tuple
+    rotation: float
+    layer: object
+    start: tuple               # visible start and end on the baseline, None when unknown
+    end: tuple
+    parts: list                # the pieces of the PDF this text was joined from
+
+
+def page_segments(paths):
+    """All drawn lines of a page as an (n, 4) array of display points; curves as four chords."""
+    out=[]
+    for shape in paths:
+        for item in shape:
+            if item[0]=='l':
+                out.append((*item[1],*item[2]))
+            elif item[0]=='re':
+                q=item[1]
+                out.extend((*q[i],*q[(i+1)%4]) for i in range(4))
+            elif item[0]=='c':
+                a,b,c,d=(np.array(v,float) for v in item[1:])
+                pts=[(1-t)**3*a+3*(1-t)**2*t*b+3*(1-t)*t*t*c+t**3*d for t in (0,.25,.5,.75,1)]
+                out.extend((*p,*q) for p,q in zip(pts,pts[1:]))
+    return np.array(out,float).reshape(-1,4)
+
+
+def text_axes(rotation):
+    """Unit vectors along the text and up from its baseline, in display points (y downwards)."""
+    c,s=math.cos(math.radians(rotation)),math.sin(math.radians(rotation))
+    return np.array([c,-s]),np.array([-s,-c])
+
+
+def crosses(segments,a,b,up,height):
+    """True when a drawn line crosses the gap between two texts (a, b: baseline points on its two sides)."""
+    if not len(segments):
+        return False
+    along=np.subtract(b,a)
+    p,d=segments[:,:2],segments[:,2:]-segments[:,:2]
+    for level in (.2,.5,.8):
+        q=np.asarray(a)+up*height*level
+        den=d[:,0]*along[1]-d[:,1]*along[0]
+        with np.errstate(divide='ignore',invalid='ignore'):
+            t=((q[0]-p[:,0])*along[1]-(q[1]-p[:,1])*along[0])/den
+            u=((q[0]-p[:,0])*d[:,1]-(q[1]-p[:,1])*d[:,0])/den
+        if np.any((np.abs(den)>1e-12)&(t>=0)&(t<=1)&(u>=0)&(u<=1)):
+            return True
+    return False
+
+
+def join_spans(page,segments):
+    """Text spans of one line that belong together, as one TextRun each; everything else stays as it is."""
+    spans=page.spans
+    layers=page.span_layers or [None]*len(spans)
+    runs=page.span_runs or [None]*len(spans)
+    n=len(spans)
+    follow,lead={},{}
+    known=[i for i in range(n) if runs[i] is not None and spans[i][1]>0]
+    if known:
+        origins=np.array([spans[i][2] for i in known],float)
+        sizes=np.array([spans[i][1] for i in known])
+        angles=np.array([spans[i][3] for i in known])
+        blank=np.array([not spans[i][0].strip() for i in known])
+        for k,i in enumerate(known):
+            u,up=text_axes(angles[k])
+            h=CAP*np.minimum(sizes,sizes[k])
+            gap=(origins-runs[i][0])@u
+            ok=(np.abs((angles-angles[k]+180)%360-180)<=1)&(np.abs((origins-origins[k])@up)<=.15*h)
+            ok&=(gap>=-.15*h)&(gap<=.5*h)&((origins-origins[k])@u>0)
+            ok&=blank|blank[k]|(np.abs(sizes-sizes[k])<=.1*np.maximum(sizes,sizes[k]))
+            ok[k]=False
+            for m in np.flatnonzero(ok):
+                j=known[m]
+                if layers[j]==layers[i]:
+                    follow.setdefault(i,[]).append((abs(float(gap[m])),j))
+        # Each piece takes its nearest successor; a piece wanted twice goes to the nearer one.
+        for gap,i,j in sorted((min(v)[0],i,min(v)[1]) for i,v in follow.items()):
+            lead.setdefault(j,i)
+    after={i:j for j,i in lead.items()}
+    def single(i):
+        text,size,origin,rotation=spans[i]
+        run=runs[i] or (None,None,None)
+        return TextRun(text,size,origin,rotation,layers[i],run[1],run[2],[text])
+    out,done=[],set()
+    for i in range(n):
+        if i in lead or i in done:
+            continue
+        done.add(i)
+        current,last=single(i),i
+        out.append((i,current))
+        while last in after:
+            j=after[last]
+            done.add(j)
+            piece=single(j)
+            u,up=text_axes(piece.rotation)
+            step=float(np.dot(np.subtract(piece.origin,runs[last][0]),u))
+            h=CAP*min(spans[last][1],piece.size)
+            space=step>=.25*h or current.text[-1:].isspace() or piece.text[:1].isspace()
+            last=j
+            if not piece.text.strip():
+                current.text+=piece.text or ' '
+                continue
+            if current.text.strip() and current.end is not None and piece.start is not None:
+                size=min(current.size,piece.size)
+                h=CAP*size
+                left,right=current.text.strip(),piece.text.strip()
+                wide=float(np.dot(np.subtract(piece.start,current.end),u))
+                digits=left[-1].isdigit() and right[0].isdigit() and not space and step>=.1*h
+                margin=u*.05*h
+                keep=(wide<=size and abs(current.size-piece.size)<=.1*max(current.size,piece.size) and not digits
+                      and not (number(left) and number(right))
+                      and not crosses(segments,np.subtract(current.end,margin),np.add(piece.start,margin),up,h))
+            else:
+                keep=not current.text.strip()
+                if keep:                       # only blanks so far: the text begins with this piece
+                    out[-1]=(j,piece)
+                    current=piece
+                    continue
+            if not keep:
+                current=piece
+                out.append((j,current))
+                continue
+            current.text=re.sub(r'\s+',' ',current.text.rstrip()+(' ' if space else '')+piece.text.lstrip())
+            current.end=piece.end
+            current.parts.append(piece.text)
+    return [run for _,run in sorted(out,key=lambda item:item[0])]
+
+
+def standard_scale(ratio):
+    best=min(STANDARD_SCALES,key=lambda s:abs(math.log(ratio/s)))
+    return best if abs(ratio/best-1)<=.01 else None
+
+
+def dimension_candidates(run,segments):
+    """[(gap, ratio, end a, end b)]: pairs of line ends that a dimension number can label, shortest gap first."""
+    value=number(run.text.strip())
+    if value is None or run.start is None or run.end is None or not len(segments):
+        return []
+    u,up=text_axes(run.rotation)
+    h=CAP*run.size
+    centre=(np.array(run.start)+run.end)/2+up*h/2
+    half=float(np.dot(np.subtract(run.end,run.start),u))/2
+    a,b=segments[:,:2]-centre,segments[:,2:]-centre
+    ua,va,ub,vb=a@u,a@up,b@u,b@up
+    length=np.hypot(ub-ua,vb-va)
+    slope=np.abs(vb-va)/np.maximum(length,1e-12)
+    flat=(length>1e-6)&(slope<=math.sin(math.radians(1)))&(np.abs(va+vb)/2<=2*h)
+    cross=(length>1e-6)&(slope>=math.sin(math.radians(15)))
+    rows=[]
+    for v in np.sort((va+vb)[flat]/2):
+        if not rows or v-rows[-1]>.15*h:
+            rows.append(float(v))
+    found=[]
+    for row in rows:
+        mine=flat&(np.abs((va+vb)/2-row)<=.15*h)
+        parts=sorted(zip(np.minimum(ua,ub)[mine].tolist(),np.maximum(ua,ub)[mine].tolist()))
+        if abs(row)<h:                         # the text sits in the line: its own place may be a break
+            parts=sorted(parts+[(-half-h,half+h)])
+        cover=[]
+        for lo,hi in parts:
+            if cover and lo<=cover[-1][1]+1e-6:
+                cover[-1][1]=max(cover[-1][1],hi)
+            else:
+                cover.append([lo,hi])
+        tol=.15*h
+        touch=cross&(np.minimum(va,vb)<=row+tol)&(np.maximum(va,vb)>=row-tol)
+        if not touch.any():
+            continue
+        t=np.clip((row-va[touch])/(vb-va)[touch],0,1)
+        stops=np.unique(np.round(ua[touch]+t*(ub-ua)[touch],3))
+        left=stops[stops<0][-12:][::-1]
+        right=stops[stops>0][:12]
+        for x in left:
+            for y in right:
+                gap=float(y-x)
+                if gap<h or abs(x+y)/2>max(.5*h,.05*gap):
+                    continue
+                drawn=sum(max(0.,min(hi,y)-max(lo,x)) for lo,hi in cover)
+                if drawn<.9*gap:
+                    continue
+                ends=[tuple(np.round(centre+u*q+up*row,1).tolist()) for q in (x,y)]
+                found.append((gap,value/(gap*POINT_MM),*ends))
+    return sorted(found)
+
+
+SCALE_TEXT=re.compile(r'(?<![\d/:.])1\s*[/:]\s*([\d,]+)(?![\d/:.])')
+SCALE_LABEL=re.compile(r'SCALE|축\s*척|(?<![A-Z])S\s*[=:.]',re.I)
+SLOPE_LABEL=re.compile(r'SLOPE|RAMP|구\s*배|경\s*사|기\s*울\s*기|물\s*매',re.I)
+
+
+def printed_scales(runs):
+    """Scales written on the drawing (1/150, 1:150, S=1/150). Only a cross-check of the measured scale."""
+    labelled,plain=[],[]
+    for run in runs:
+        if SLOPE_LABEL.search(run.text):
+            continue
+        for match in SCALE_TEXT.finditer(run.text):
+            digits=match.group(1).replace(',','')
+            if digits.isdigit() and int(digits)>=10 and int(digits) in STANDARD_SCALES:
+                (labelled if SCALE_LABEL.search(run.text) else plain).append(int(digits))
+    return sorted(set(labelled)) or sorted(set(plain))
+
+
+def measure_scale(runs,segments):
+    """(ratio or None, facts): the drawing scale from dimension numbers and the lines they label."""
+    printed=printed_scales(runs)
+    facts={'scale_printed':printed,'scale_measured':None,'scale_standard':None,'scale_dimensions':[]}
+    def give_up(reason,text):
+        shown=' and '.join(f'1:{n}' for n in printed)
+        facts['scale_reason']=reason
+        facts['scale_warning']=(f'{text}, so the drawing keeps its paper size (1 mm on paper = 1 mm in CAD)'
+            +(f'. The drawing says {shown}' if printed else '')
+            +f'. For real size run again with the scale, e.g. --paper-scale {printed[-1] if printed else 100}.')
+        return None,facts
+    candidates=[(k,number(run.text.strip()),dimension_candidates(run,segments)) for k,run in enumerate(runs)
+                if number(run.text.strip()) is not None]
+    flat=sorted((c[1],k) for k,_,found in candidates for c in found)
+    best=(0,0.)
+    lo=0
+    for hi in range(len(flat)):                # the 1 % wide window with the most different dimensions
+        while flat[hi][0]/flat[lo][0]>1.01:
+            lo+=1
+        support=len({k for _,k in flat[lo:hi+1]})
+        if support>=best[0] and support:       # equal support: the larger ratio, i.e. the nearer line ends
+            best=(support,math.sqrt(flat[lo][0]*flat[hi][0]))
+    if best[0]<2:
+        return give_up('no_dimensions','the scale could not be measured from the dimensions')
+    used,others,lines=[],[],set()
+    for k,value,found in candidates:
+        mine=[c for c in found if abs(c[1]/best[1]-1)<=.0051]
+        if mine:
+            pick=min(mine,key=lambda c:abs(c[1]/best[1]-1))
+            ends=tuple(sorted(pick[2:]))
+            if ends not in lines:
+                lines.add(ends)
+                used.append((value,pick[0]*POINT_MM,pick[1]))
+        elif found:
+            other=standard_scale(found[0][1])
+            if other:
+                others.append(other)
+    values=[u[0] for u in used]
+    if len(used)<2 or max(values)<min(values)*1.05:
+        return give_up('no_dimensions','the scale could not be measured from the dimensions')
+    measured=float(np.median([u[2] for u in used]))
+    standard=standard_scale(measured)
+    facts['scale_measured']=round(measured,4)
+    facts['scale_dimensions']=[{'value':v,'paper_mm':round(g,3),'ratio':round(r,3)} for v,g,r in used]
+    if standard is None:
+        return give_up('not_standard',f'the dimensions measure 1:{measured:.4g}, which is not a usual drawing scale')
+    if any(others.count(o)>=2 and o!=standard for o in others) or len(others)*4>len(used):
+        facts['scale_other_dimensions']=sorted(set(others))
+        return give_up('dimensions_disagree','the dimensions do not agree on one scale')
+    if printed and standard not in printed:
+        return give_up('printed_disagrees',f'the dimensions measure 1:{standard}, but the drawing says another scale')
+    facts['scale_standard']=standard
+    # A print whose size was only rounded (whole points: up to 0.084 % on A4) has the exact standard scale. A shrunk or
+    # enlarged print follows its dimensions, but only when at least three of them agree within 0.2 %.
+    close=sum(abs(u[2]/measured-1)<=.001 for u in used)
+    if abs(measured/standard-1)>.001 and close>=3:
+        facts['scale_print_percent']=round((standard/measured-1)*100,2)     # how much larger (+) or smaller (-) it is
+        return measured,facts
+    return float(standard),facts
+
+
+def upright_turn(spans):
+    """(counter-clockwise quarter turns in degrees that make the text upright or 0, share of sideways characters)."""
+    count={0:0,90:0,180:0,270:0}
+    total=0
+    for text,_,_,rotation in spans:
+        chars=len(re.sub(r'\s','',text))
+        total+=chars
+        near=round(rotation/90)*90
+        if abs(rotation-near)<=5:
+            count[near%360]+=chars
+    if not total:
+        return 0,0.
+    share=(total-count[0]-(total-sum(count.values())))/total
+    angle=max((90,180,270),key=count.get)
+    return ((360-angle) if share>=.75 and count[angle]>total/2 else 0),share
+
+
+def turned(page,turn):
+    """The page turned counter-clockwise by 90, 180 or 270 degrees."""
+    from dataclasses import replace
+    wide,high=page.width,page.height
+    move={90:lambda p:(p[1],wide-p[0]),180:lambda p:(wide-p[0],high-p[1]),270:lambda p:(high-p[1],p[0])}[turn]
+    paths=[[(item[0],[move(p) for p in item[1]]) if item[0]=='re' else (item[0],*[move(p) for p in item[1:]])
+            for item in shape] for shape in page.paths]
+    spans=[(text,size,move(origin),(rotation+turn+180)%360-180) for text,size,origin,rotation in page.spans]
+    if turn!=180:
+        wide,high=high,wide
+    return replace(page,width=wide,height=high,paths=paths,spans=spans)
+
+
+def prepare_vector(page,paths,args):
+    """(page to draw, model-to-paper ratio, facts for the report) of a vector page."""
+    from dataclasses import replace
+    page=replace(page,paths=paths)
+    facts={}
+    ratio=args.paper_scale or 1
+    measure=not args.no_auto_scale and not args.paper_scale
+    if measure or not args.no_join_text:
+        segments=page_segments(paths)
+        runs=join_spans(page,segments)
+    if not args.no_auto_scale:
+        source='user'
+        if measure:
+            found,facts=measure_scale(runs,segments)
+            source='dimensions' if found else 'paper'
+            ratio=found or 1
+        facts={'scale_source':source,'scale_ratio':ratio,**facts}
+    if not args.no_join_text:
+        joined=[{'text':run.text.strip(),'parts':run.parts} for run in runs if len(run.parts)>1]
+        facts.update(text_pieces=sum(bool(s[0].strip()) for s in page.spans),
+                     texts=sum(bool(run.text.strip()) for run in runs),joined_texts=joined)
+        page=replace(page,spans=[(run.text,run.size,run.origin,run.rotation) for run in runs],
+                     span_layers=[run.layer for run in runs] if page.span_layers else None)
+    if not args.no_upright:
+        turn,share=upright_turn(page.spans)
+        facts.update(turned_degrees=turn,sideways_text_share=round(share,4))
+        if turn:
+            page=turned(page,turn)
+    return page,ratio,facts
 
 
 def deskew(gray):
@@ -1838,7 +2222,14 @@ def main():
                         help='Library used to read PDFs: pypdfium2/PDFium (default, BSD-3-Clause/Apache-2.0) or the '
                         'optional PyMuPDF (AGPL-3.0, installed only by --setup --with-pymupdf)')
     parser.add_argument('--paper-scale',type=positive_float,default=None,
-                        help='Model-to-paper ratio. Defaults to 1 for vectors, 100 as an unverified scan fallback.')
+                        help='Model-to-paper ratio, e.g. 100 for 1:100. Without it the scale is measured from the '
+                             'dimensions; when that fails, vector PDFs keep their paper size (with a warning).')
+    parser.add_argument('--no-auto-scale',action='store_true',
+                        help='vector PDFs: do not measure the scale from the dimension numbers; keep the paper size')
+    parser.add_argument('--no-upright',action='store_true',
+                        help='vector PDFs: do not turn a drawing whose text runs sideways or upside down')
+    parser.add_argument('--no-join-text',action='store_true',
+                        help='vector PDFs: keep every piece of text of the PDF as its own TEXT')
     parser.add_argument('--mm-per-pixel',type=positive_float,help='Measured raster calibration at --dpi')
     parser.add_argument('--dpi',choices=[124,186,248,300,372],type=int,default=None,
                         help='PDF scan processing resolution (default 248). Images keep their own pixels; their DPI tag '
@@ -1948,6 +2339,7 @@ def main():
             LEARN[0]=learn.Session(store,args.learn_readonly,ROOM_NAMES,Word,sha256_file(args.pdf),options,
                                    [args.page] if args.page else 'all')
     source=open_source(args.pdf,args.pdf_backend)
+    source.want_runs=not (args.no_join_text and (args.no_auto_scale or args.paper_scale))
     try:
         with tempfile.TemporaryDirectory(prefix='.pdf2dwg-',dir=work_parent(args.out_dir)) as tmp:
             work=Path(tmp)
@@ -1986,7 +2378,13 @@ def main():
                         if args.layers=='single':
                             page.path_styles=None
                             page.span_layers=None
-                        width,info=vector_page(msp,page,paths,args.paper_scale or 1,x_offset)
+                        view,ratio,facts=prepare_vector(page,paths,args)
+                        width,info=vector_page(msp,view,view.paths,ratio,x_offset)
+                        info.update(facts)
+                        if facts.get('scale_warning'):
+                            warning=f'page {i+1}: {facts["scale_warning"]}'
+                            print(f'pdf2dwg: warning: {warning}',file=sys.stderr)
+                            report['warnings'].append(warning)
                         if LEARN[0] is not None:
                             LEARN[0].vector(page)
                             info['learning']=LEARN[0].page_report()
