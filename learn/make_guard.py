@@ -50,6 +50,7 @@ def build(work, count, python, out):
         truths = make_office.truths_px(truth, ppi)
         cases.append({'id': f'guard-{seed}-{ppi}{"n" if noise else ""}', 'source': 'guard', 'img': page['img'],
                       # only the words that reach the emit stage: the guard replays from there
+                      'rereads': page['rereads'],     # raw second reads with their stamp (made with the pinned models)
                       'words': [{k2: v for k2, v in w.items() if k2 != 'emit'} for w in page['words']],
                       'truths': [{'t': learn.emit_text(t['t']), 'x': round(t['x'], 2), 'y': round(t['y'], 2),
                                   'h': round(t['h'], 2), 'w': round(t['w'], 2)} for t in truths]})

@@ -8,6 +8,7 @@ import argparse
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
+from functools import lru_cache
 import glob
 import io
 import json
@@ -1262,6 +1263,46 @@ def rapid_words(gray):
     return found
 
 
+REREAD_MAX=40     # free text places read again per page, about 4 ms each
+
+
+@lru_cache(maxsize=1)
+def reread_stamp():
+    """One hash over what decides a second reading: engine version, model files, reading parameters. None without RapidOCR."""
+    import hashlib
+    if not rapid_available():
+        return None
+    models={name:sha256_file(RAPID_MODEL_DIR/name) for name in sorted(RAPID_MODELS)}
+    facts=[RAPID_PACKAGE,models,{'cls':False,'det':False,'map':DETECTOR_VETO,'min':[8,6],'tall':1.3,'pad':[4,3],
+                                 'max':REREAD_MAX,'score':.5,'version':1}]
+    return hashlib.sha256(json.dumps(facts,sort_keys=True).encode()).hexdigest()[:16]
+
+
+def reread_places(gray,taken):
+    """Raw second reads of the places where the detector map saw text and no box of `taken` lies: recogniser alone, angle
+    classifier off (on small labels it turns some upside down). Only learning uses it. None without a detector map."""
+    prob=TEXT_MAP[0]
+    if prob is None or prob.shape!=gray.shape:
+        return None
+    count,labels,stats,_=cv2.connectedComponentsWithStats((prob>=DETECTOR_VETO).astype(np.uint8))
+    places=[]
+    for i in range(1,count):
+        x,y,w,h=(int(v) for v in stats[i][:4])
+        if w<8 or h<6 or h>1.3*w or any(x<a+c and a<x+w and y<b+d and b<y+h for a,b,c,d in taken):
+            continue
+        part=prob[y:y+h,x:x+w]
+        places.append((-round(float(part[labels[y:y+h,x:x+w]==i].max()),4),y,x,w,h))
+    items=[]
+    for _,y,x,w,h in sorted(places)[:REREAD_MAX]:
+        pad=max(4,min(w,h)//3)
+        crop=gray[max(0,y-pad):y+h+pad,max(0,x-pad):x+w+pad]
+        read=rapid_engine()(cv2.cvtColor(crop,cv2.COLOR_GRAY2BGR),use_det=False,use_cls=False,use_rec=True,text_score=0.)
+        text=clean_label(str(read.txts[0])) if read.txts else ''
+        if text and read.scores[0]>=.5 and len(re.findall('[가-힣A-Za-z0-9]',text))>=2:
+            items.append({'t':text,'conf':round(float(read.scores[0])*100,2),'box':[int(v) for v in ink_box(gray,x,y,w,h)]})
+    return items
+
+
 # Words that are real labels although they hold no digit and no Hangul (stairs, lifts, shafts, rooms).
 LATIN_LABELS = {'UP','DN','EV','PS','DS','AD','WC','PD','EPS','TPS','EL','FL','GL','CH','SL'}
 OCR_STATS={}   # per page: words removed by the detector veto and the script filter
@@ -1711,8 +1752,11 @@ def raster_page(msp,gray,dpi,args,x_offset,job):
     if learning is not None:
         # Learned rules act on the texts only, after the scale and the line work were taken from the raw OCR words.
         words=learning.raster(words,gray.shape,dpi,sx,sy,x_offset,None if args.no_ocr else args.ocr_engine_resolved)
+        second=[] if args.no_ocr or args.ocr_engine_resolved=='tesseract' else learning.reread(
+            lambda taken:reread_places(gray,taken),reread_stamp())
     kept=[]
-    for word in sorted(words,key=lambda item:item.confidence,reverse=True):
+    # what a learned second reading adds comes last: it never replaces a word of the page pass
+    for word in sorted(words,key=lambda item:item.confidence,reverse=True)+(second if learning is not None else []):
         x,y,w,h=word.box
         label=word.value
         if not re.search('[가-힣a-zA-Z0-9]',label) or len(label)<2 or word.confidence<40:
@@ -2141,7 +2185,7 @@ def learn_main(argv):
         pack=learn.export_pack(store,args.learn_export.expanduser().resolve())
         result={'exported':str(args.learn_export),'rules':len(pack['rules']),'vocab':len(pack['vocab'])}
     elif args.learn_import:
-        result=learn.import_pack(store,args.learn_import.expanduser().resolve(),ROOM_NAMES)
+        result=learn.import_pack(store,args.learn_import.expanduser().resolve(),ROOM_NAMES,stamp=reread_stamp())
     elif args.teach:
         path=args.teach.expanduser().resolve()
         if not path.is_file():
@@ -2164,9 +2208,9 @@ def learn_main(argv):
                                       'DXF로 저장해서 다시 넣어 주세요.'},dict(store.active()['rules'])),
                                      ensure_ascii=False))
                     return 2
-                result=learn.teach(store,dxf,ROOM_NAMES)
+                result=learn.teach(store,dxf,ROOM_NAMES,stamp=reread_stamp())
         else:
-            result=learn.teach(store,path,ROOM_NAMES)
+            result=learn.teach(store,path,ROOM_NAMES,stamp=reread_stamp())
         print(json.dumps(result,ensure_ascii=False))
         return 1 if result.get('verdict')=='unmatched' else 0
     else:
@@ -2206,6 +2250,7 @@ def self_check(args,store,learn):
         return learn.coded({'verdict':'failed','reason_code':'tesseract_missing','message':'Tesseract OCR not found'},
                            dict(store.active()['rules']))
     sha=sha256_file(pdf)
+    stamp=reread_stamp() if engine!='tesseract' else None
     PdfiumSource.want_boxes=True
     source=PdfiumSource(pdf)
     cases,styles,skipped,timed_out=[],[],[],False
@@ -2237,6 +2282,8 @@ def self_check(args,store,learn):
                         folder=Path(tmp)/f'p{i+1}-{n}'
                         folder.mkdir()
                         words=read_labels(gray,folder,args.lang,tessdata,engine)
+                        dicts=session.words_of(words,engine)
+                        second=reread_places(gray,[dicts[j]['box'] for j,_,_ in learn.select(dicts)]) if stamp else None
                     finally:
                         LEARN[0]=None
                     k=dpi/72
@@ -2247,11 +2294,14 @@ def self_check(args,store,learn):
                         truths.append({'t':learn.emit_text(text),'x':(x0+x1)/2*k,'y':(y0+y1)/2*k,'h':max(h,1.),'w':w})
                     cases.append({'id':f'self-{sha[:12]}-p{i+1}-{dpi}{"n" if noise else ""}','source':'selfcheck',
                                   'fp':fp,'img':[int(gray.shape[1]),int(gray.shape[0])],
-                                  'words':session.words_of(words,engine)+session.page['words_dropped'],'truths':truths})
+                                  'style':learn.reread_style(gray.shape[1],gray.shape[0],dpi,engine),
+                                  'src':f'{sha[:12]}-p{i+1}',
+                                  'rereads':None if second is None else {'stamp':stamp,'items':second},
+                                  'words':dicts+session.page['words_dropped'],'truths':truths})
                 if timed_out:
                     break
         if cases:
-            result=learn.learn(store,cases,ROOM_NAMES,f'selfcheck:{sha[:12]}')
+            result=learn.learn(store,cases,ROOM_NAMES,f'selfcheck:{sha[:12]}',stamp=stamp)
         else:
             why=('timed_out' if timed_out else 'style_already_checked'
                  if any(s['why']=='style already checked' for s in skipped) else 'no_real_text')

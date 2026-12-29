@@ -374,6 +374,147 @@ class GuardTests(Base):
         self.assertEqual((result['code'], result['reason_code']), ('rejected', 'contradicts_known_words'))
 
 
+STAMP = 'stamp-of-this-program'
+
+
+def page_case(cid, missed, src=None, style='A3/both', stamp=STAMP, right=('거실',), junk=()):
+    """A page with some right texts, missed ones the second reading read (read, true) and junk reads with no truth."""
+    c = case(cid, [(t, t, 100, 100 + 60 * i) for i, t in enumerate(right)])
+    items = []
+    for i, (read, true) in enumerate(missed):
+        w = word(read, 600, 100 + 60 * i, 97.)
+        items.append({k: w[k] for k in ('t', 'conf', 'box')})
+        c['truths'].append(truth(true, 600, 100 + 60 * i))
+    for i, read in enumerate(junk):
+        w = word(read, 1200, 100 + 60 * i, 97.)
+        items.append({k: w[k] for k in ('t', 'conf', 'box')})
+    c.update({'style': style, 'src': src or cid, 'rereads': {'stamp': stamp, 'items': items}})
+    return c
+
+
+class RereadTests(Base):
+    guard_set = [page_case('g1', [('안방', '안방')], style='A4/both')]
+
+    def learn(self, store, *cases, stamp=STAMP, guard_set=None):
+        return L.learn(store, list(cases), ROOMS, 'test', self.guard_set if guard_set is None else guard_set, stamp)
+
+    def test_emit_rule(self):
+        words = L.reread_words({'seen': {'팬트리': 2, '알파룸': 1, '천장 도장': 3}}, ROOMS)
+        read = lambda t, conf=97.: L.reread_text({'t': t, 'conf': conf, 'box': [0, 0, 9, 9]}, words)  # noqa: E731
+        self.assertEqual(read('팬트리'), ('팬트리', 'word'))
+        self.assertEqual(read('천장도장'), ('천장 도장', 'word'))
+        self.assertEqual(read('안방'), ('안방', 'word'))              # a room name needs no teaching
+        self.assertEqual(read('팬트라'), ('팬트리', 'near'))
+        self.assertEqual(read('알파룸'), (None, None))                # taught by one drawing only
+        self.assertEqual(read('팬트리', 49.), (None, None))
+        self.assertEqual(read('3,500'), ('3500', 'figure'))
+        self.assertEqual(read('3500', 89.), (None, None))
+        for text in ('22.5', '침실2', '12', 'A-101', '한글아님'):
+            self.assertEqual(read(text), (None, None), text)
+
+    def test_words_of_two_drawings_bring_back_missed_texts(self):
+        store = self.store()
+        first = self.learn(store, page_case('d1', [('팬트리', '팬트리')]))
+        self.assertEqual((first['code'], first['reread']['on']), ('kept', False))
+        second = self.learn(store, page_case('d2', [('팬트리', '팬트리')]))
+        self.assertEqual((second['code'], second['reason_code']), ('accepted', 'fixes_errors'))
+        self.assertEqual(second['reread'], {'on': True, 'styles': 1, 'added': 1, 'usable': 3, 'skipped': 0})
+        state, held = store.active(), page_case('new', [('팬트리', '팬트리')], junk=('뭐지요',))
+        self.assertEqual(L.score(state, held, ROOMS, STAMP)['exact'], 2)
+        self.assertEqual(L.score(state, held, ROOMS, STAMP)['false'], 0)
+        for other in ({**held, 'style': 'A1/both'}, page_case('old', [('팬트리', '팬트리')], stamp='other')):
+            self.assertEqual(L.score(state, other, ROOMS, STAMP)['exact'], 1)
+        self.assertEqual(L.score(state, held, ROOMS, 'newer program')['exact'], 1)
+        self.assertEqual(L.score(state, held, ROOMS, None)['exact'], 1)
+
+    def test_one_drawing_counts_once(self):
+        store = self.store()
+        for cid in ('d1-first', 'd1-again'):
+            result = self.learn(store, page_case(cid, [('팬트리', '팬트리')], src='d1'))
+        self.assertFalse(result['reread']['on'])
+        self.assertEqual(result['code'], 'kept')
+
+    def test_no_usable_case_is_never_a_pass(self):
+        old = page_case('g1', [('안방', '안방')], stamp='other program')
+        for guard_set, stamp in (([old], STAMP), ([case('g2', [('거실', '거실', 1, 1)])], STAMP), (self.guard_set, None)):
+            store = self.store()
+            result = self.learn(store, page_case('d1', [('안방', '안방')]), guard_set=guard_set, stamp=stamp)
+            self.assertFalse(result['reread']['on'])
+            self.assertIsNone(store.active().get('reread'))
+            self.assertGreaterEqual(result['reread']['skipped'], 1)
+            self.assertEqual((result['code'], result['reason_code']),
+                             ('kept', 'reread_not_checkable' if stamp else 'fixes_nothing_yet'))
+            store.reset()
+
+    def test_worse_on_a_guard_drawing_keeps_it_off(self):
+        bad = page_case('g1', [], style='A4/both', junk=('안방',))   # a room name where the drawing has no text
+        result = self.learn(self.store(), page_case('d1', [('안방', '안방')]), guard_set=[bad])
+        self.assertFalse(result['reread']['on'])
+        self.assertEqual((result['code'], result['reason_code']), ('kept', 'fixes_nothing_yet'))
+        self.assertIsNone(self.store().active().get('reread'))
+
+    def test_worse_on_a_stored_drawing_switches_its_style_off(self):
+        cases = [page_case('d1', [('안방', '안방')]), page_case('d2', [], junk=('안방',)),
+                 page_case('d3', [('안방', '안방')], style='A1/both')]
+        self.assertEqual(L.build_state(cases, ROOMS, 'test', STAMP)['reread'], {'stamp': STAMP, 'styles': ['A1/both']})
+
+    def test_records_without_second_reads_learn_as_before(self):
+        plain = case('old', [('연관실', '현관실', 100, 100), ('거실', '거실', 100, 200)])
+        result = self.learn(self.store(), plain)
+        self.assertEqual((result['code'], result['rules_added'], result['reread']['on']), ('accepted', 1, False))
+
+    def test_packs_carry_no_second_reads_records_or_paths(self):
+        store = self.store()
+        self.learn(store, page_case('d1', [('안방', '안방')]), page_case('d2', [('팬트리', '팬트리')]))
+        self.assertTrue(store.active()['reread'])
+        pack = self.root.parent / 'pack.json'
+        L.export_pack(store, pack)
+        data = json.loads(pack.read_text(encoding='utf-8'))
+        self.assertEqual(set(data), {'kind', 'schema', 'from_state', 'vocab', 'rules', 'filter'})
+        text = pack.read_text(encoding='utf-8')
+        for private in (STAMP, 'rereads', 'd1', 'd2', 'box', str(self.root), '/', '\\'):
+            self.assertNotIn(private, text)
+        other = L.Store.open(self.root.parent / 'other')[0]
+        L.import_pack(other, pack, ROOMS, self.guard_set, STAMP)
+        self.assertIsNone(other.active().get('reread'))
+
+    def test_session_records_reads_and_emits_only_what_was_learned(self):
+        from collections import namedtuple
+        Word = namedtuple('Word', 'value box confidence vertical')
+        items = [{'t': '안방', 'conf': 97., 'box': [600, 100, 44, 20]}, {'t': '뭐지요', 'conf': 97., 'box': [600, 200, 66, 20]}]
+        asked = []
+
+        def run(store, readonly=False, stamp=STAMP):
+            session = L.Session(store, readonly, ROOMS, Word, 'a' * 64, {}, [])
+            session.begin_page(1, 'raster')
+            words = [Word('거실', (100, 100, 44, 20), 95., False)]
+            session.ocr(words, ['rapid'], [], lambda box: .9)
+            session.raster(words, (1754, 2481), 150, 1., 1., 0., 'both')
+            read = lambda taken: asked.append(taken) or [dict(i) for i in items]  # noqa: E731
+            return session, session.reread(read, stamp)
+        store = self.store()
+        session, words = run(store)
+        self.assertEqual((words, asked), ([], [[[100, 100, 44, 20]]]))
+        self.assertEqual(session.page['rereads'], {'stamp': STAMP, 'items': items})
+        self.assertEqual(session.page['style'], 'A3/both')
+        run(store, readonly=True)
+        run(store, stamp=None)
+        self.assertEqual(len(asked), 1)                                # not read at all
+        self.learn(store, page_case('d1', [('안방', '안방')]))
+        session, words = run(store, readonly=True)
+        self.assertEqual([w.value for w in words], ['안방'])
+        session.emitted(words[0], '안방', 'TEXT', (1., 2.), 3.)
+        record = {'pages': session.pages, 'rid': 'r', 'source_sha256': 'a' * 64}
+        self.assertEqual([o[2] for o in L.ours(record)], ['안방'])
+        for item in session.page['rereads']['items']:
+            self.assertLessEqual(set(item), {'t', 'conf', 'box', 'emit'})
+        session.dropped(words[0], 'dedupe')
+        self.assertEqual(session.page['applied'], [])
+        cases, summary = L.teach_cases(record, [])
+        self.assertEqual(summary['deleted'], 1)                        # deleting it in CAD is a correction too
+        self.assertEqual(cases[0]['src'], 'a' * 12 + '-p1')
+
+
 class GuardSetTests(unittest.TestCase):
     def test_bundled_guard_set(self):
         path = L.guard_set_path()
@@ -385,8 +526,11 @@ class GuardSetTests(unittest.TestCase):
         self.assertGreaterEqual(data['seeds'][0], 7001)
         cases = L.load_guard_set()
         self.assertGreaterEqual(len(cases), 12)
+        self.assertEqual(len({c['rereads']['stamp'] for c in cases}), 1)
+        self.assertGreaterEqual(sum(len(c['rereads']['items']) for c in cases), 20)
         for c in cases:
-            self.assertEqual(sorted(c), ['id', 'img', 'source', 'truths', 'words'])
+            self.assertEqual(sorted(c), ['id', 'img', 'rereads', 'source', 'truths', 'words'])
+            self.assertTrue(all(set(i) == {'t', 'conf', 'box'} for i in c['rereads']['items']))
             self.assertTrue(c['truths'])
             self.assertTrue(all(w.get('drop') not in ('script', 'veto') for w in c['words']))
         exact = sum(L.score(L.EMPTY_STATE, c, ROOMS)['exact'] for c in cases)
