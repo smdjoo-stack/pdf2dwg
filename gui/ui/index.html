@@ -255,20 +255,21 @@ const T = {
     exportRules: '규칙 내보내기…', importRules: '규칙 가져오기…', resetLearn: '배운 내용 모두 지우기',
     learnCount: (s) => `지금까지 배운 규칙 ${s.rules || 0}개, 낱말 ${s.vocab || 0}개`, learnReading: '배운 내용을 확인하는 중입니다',
     learnApplied: (n) => n ? `이번 변환에 ${n}개를 적용했습니다` : '이번 변환에 적용한 것은 없습니다',
-    show: '보기', hide: '닫기', removed: '지움 (글자가 아님)', restored: '되살림',
+    show: '보기', hide: '닫기', removed: '지움 (글자가 아님)', restored: '놓친 글자를 다시 읽어 찾음',
     learnedNow: '방금 이 도면의 글자를 보고 새로 배웠습니다.', working: '확인하는 중입니다…',
     learnBroken: '배운 내용을 읽지 못했습니다. 변환은 그대로 하실 수 있습니다.',
     learnBrokenMore: '계속 이렇게 나오면 고급 설정의 [배운 내용 모두 지우기]로 새로 시작해 주세요.',
     learnFailed: '이번 요청을 처리하지 못했습니다. 변환에는 영향이 없습니다.', engineSays: '프로그램 메시지: ',
     teachAccepted: '고쳐 주신 내용을 배웠습니다.', teachKept: '고쳐 주신 내용을 받아 두었습니다. 새 규칙은 아직 없고, 다음에 배울 때 함께 씁니다.',
     teachRejected: '이번 내용은 배우지 않았습니다. 지금까지 배운 내용은 그대로입니다.', teachUnusable: '이 파일로는 배울 수 없습니다.',
-    added: (a) => `규칙 ${a.rules}개, 낱말 ${a.vocab}개가 늘었습니다.`, answered: '프로그램이 다음과 같이 답했습니다.',
+    added: (a) => `규칙 ${a.rules}개, 낱말 ${a.vocab}개가 늘었습니다.`, rereadOn: '이제 이런 도면에서 처음에 놓친 글자를 한 번 더 읽어 찾습니다.', answered: '프로그램이 다음과 같이 답했습니다.',
     importAccepted: '규칙을 가져왔습니다.', importRejected: '이 규칙 파일은 가져오지 않았습니다. 지금까지 배운 내용은 그대로입니다.',
     edits: (e) => `고친 글자 ${e.changed || 0}곳, 지운 글자 ${e.deleted || 0}곳, 새로 넣은 글자 ${e.added || 0}곳을 확인했습니다.`,
     why: {   // the converter's reason_code; a code that is not listed shows only the converter's own reason
       worse_somewhere: '적용하면 다른 도면의 글자가 더 틀리게 되어 적용하지 않았습니다.',
       contradicts_known_words: '이미 맞는 것으로 확인된 낱말을 다른 말로 바꾸는 내용이 들어 있습니다. 맞는 파일인지 확인해 주세요.',
       guard_set_missing: '배운 내용을 검사하는 파일이 없습니다. 프로그램을 다시 설치해 주세요.',
+      reread_not_checkable: '놓친 글자를 다시 읽는 기능은 이 프로그램에서 검사할 수 없어 켜지 않았습니다. 고쳐 주신 내용은 남겨 두었습니다.',
       pack_unreadable: '파일을 읽지 못했습니다. 이 프로그램에서 내보낸 규칙 파일인지 확인해 주세요.',
       pack_unknown_version: '이 프로그램이 아는 규칙 파일이 아닙니다.',
       pack_malformed: '규칙 파일의 내용이 올바르지 않습니다.',
@@ -304,20 +305,21 @@ const T = {
     exportRules: 'Export rules…', importRules: 'Import rules…', resetLearn: 'Delete everything learned',
     learnCount: (s) => `Learned so far: ${s.rules || 0} rule(s), ${s.vocab || 0} word(s)`, learnReading: 'Checking what was learned',
     learnApplied: (n) => n ? `${n} applied in this conversion` : 'none applied in this conversion',
-    show: 'Show', hide: 'Hide', removed: 'removed (not text)', restored: 'restored',
+    show: 'Show', hide: 'Hide', removed: 'removed (not text)', restored: 'missed text, found by a second reading',
     learnedNow: 'It has just learned from the text of this drawing.', working: 'Checking…',
     learnBroken: 'What was learned could not be read. You can still convert as usual.',
     learnBrokenMore: 'If this keeps appearing, start again with [Delete everything learned] in the advanced settings.',
     learnFailed: 'This request could not be completed. Conversion is not affected.', engineSays: 'Program message: ',
     teachAccepted: 'It has learned from your corrections.', teachKept: 'Your corrections were kept. They make no new rule yet and will be used the next time it learns.',
     teachRejected: 'Nothing was learned from this file. What was learned before is unchanged.', teachUnusable: 'This file cannot be used for teaching.',
-    added: (a) => `${a.rules} rule(s) and ${a.vocab} word(s) were added.`, answered: 'The program answered as follows.',
+    added: (a) => `${a.rules} rule(s) and ${a.vocab} word(s) were added.`, rereadOn: 'From now on, texts missed at first on drawings like this are read a second time.', answered: 'The program answered as follows.',
     importAccepted: 'The rules were imported.', importRejected: 'This rules file was not imported. What was learned before is unchanged.',
     edits: (e) => `Found ${e.changed || 0} changed, ${e.deleted || 0} deleted and ${e.added || 0} added text(s).`,
     why: {
       worse_somewhere: 'It would make the text of other drawings worse, so it was not applied.',
       contradicts_known_words: 'It rewrites words that are known to be right. Please check that this is the right file.',
       guard_set_missing: 'The file used to check what is learned is missing. Please install the program again.',
+      reread_not_checkable: 'Reading missed texts a second time could not be checked in this program, so it was not switched on. Your corrections were kept.',
       pack_unreadable: 'The file could not be read. Please check that it is a rules file exported by this program.',
       pack_unknown_version: 'This is not a rules file that this program knows.',
       pack_malformed: 'The content of the rules file is not valid.',
@@ -529,6 +531,7 @@ function wording(kind, d) {
   const n = { ...(d.added || { rules: 0, vocab: 0 }) };
   if (typeof r.rules_added === 'number') n.rules = r.rules_added;
   if (verdict === 'accepted' && (n.rules || n.vocab)) more.push(t('added')(n));
+  if (r.reread && r.reread.added) more.push(t('rereadOn'));
   if (own || why) more.push(own || why);
   if (!own && other) more.push(t('engineSays') + other);
   const heads = kind === 'import' ? { accepted: 'importAccepted', rejected: 'importRejected' }

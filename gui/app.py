@@ -10,6 +10,8 @@ from pathlib import Path
 import sys
 import threading
 
+os.environ.setdefault('ORT_DISABLE_TELEMETRY', '1')   # the OCR runtime sends no usage events; set before any import of it
+
 
 def utf8_streams():
     """Standard output and error as UTF-8 (the engine's result line and the self-test lines carry Korean paths)."""

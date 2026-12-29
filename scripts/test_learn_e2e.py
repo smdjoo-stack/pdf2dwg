@@ -212,6 +212,52 @@ class E2E(unittest.TestCase):
         self.assertEqual(L.dxf_signature(reset_dxf), L.dxf_signature(base_dxf))
         self.assertEqual(sorted(store.iterdir()), [])
 
+    def test_learned_second_reading_adds_missed_texts(self):
+        store = WORK / '다시 읽기'
+        results = []
+        for seed in (8206, 8207):
+            _, png, truth = drawing('A', seed)
+            dxf, report, _ = convert(png, WORK / '다시 전', '--learn-store', store)
+            self.assertFalse([a for p in report['pages'] for a in p['learning']['applied']] if not results else [])
+            corrected(dxf, report, truth, WORK / f'다시 {seed}.dxf')
+            code, stdout, stderr = engine('--teach', WORK / f'다시 {seed}.dxf', '--learn-store', store)
+            self.assertEqual(code, 0, stderr)
+            results.append(json.loads(stdout))
+        self.assertTrue(results[-1]['reread']['on'], results)
+        self.assertGreaterEqual(results[-1]['reread']['usable'], 16)
+        for seed in (8206, 8207):
+            _, png, truth = drawing('A', seed)
+            off, _, _ = convert(png, WORK / '다시 끔')
+            on, report, _ = convert(png, WORK / '다시 켬', '--learn-store', store, '--learn-readonly')
+            added = [a for a in report['pages'][0]['learning']['applied'] if a['rule'].startswith('reread:')]
+            truths = {L.emit_text(t['t']) for t in make_office.truths_px(truth, PPI)}
+            self.assertTrue(added)
+            self.assertLessEqual({a['after'] for a in added}, truths)       # every added text stands on the drawing
+            self.assertNotEqual(L.dxf_signature(on), L.dxf_signature(off))
+        for record in (store / 'records').glob('*.json'):
+            for page in json.loads(record.read_text(encoding='utf-8'))['pages']:
+                self.assertEqual(set(page['rereads']), {'stamp', 'items'})
+                for item in page['rereads']['items']:
+                    self.assertLessEqual(set(item), {'t', 'conf', 'box', 'emit'})
+        pack = WORK / '다시 규칙.json'
+        self.assertEqual(engine('--learn-export', pack, '--learn-store', store)[0], 0)
+        text = pack.read_text(encoding='utf-8')
+        for private in ('reread', 'stamp', 'box', str(WORK), '"cases"'):
+            self.assertNotIn(private, text)
+
+    def test_learning_off_never_reads_a_second_time(self):
+        _, png, _ = drawing('A', 8206)
+        sys.argv = ['pdf2dwg']
+        import pdf2dwg as P
+        P.TESSERACT = P.find_tesseract()
+        with mock.patch.object(P, 'reread_places', side_effect=AssertionError('read again')) as places, \
+                mock.patch.object(P, 'reread_stamp', side_effect=AssertionError('stamp asked')), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            sys.argv = ['pdf2dwg', str(png), '--out-dir', str(WORK / '끔 확인'), '--dwg-engine', 'none',
+                        '--paper-scale', '50']
+            self.assertEqual(P.run_cli(), 0)
+        self.assertFalse(places.called)
+
     @unittest.skipUnless(sys.platform == 'darwin', 'the folder checked here is where macOS builds of onnxruntime write')
     def test_ocr_runtime_queues_no_telemetry(self):
         # native code: the blocked Python sockets below cannot see it, so its event queue on disk is checked instead
@@ -223,6 +269,22 @@ class E2E(unittest.TestCase):
                               '--ocr-engine', 'rapid', env={'HOME': str(home), 'XDG_CACHE_HOME': cache})
         self.assertEqual(code, 0, err)
         self.assertEqual([str(p) for p in home.rglob('*onnxruntime*')], [])
+
+    def test_ocr_runtime_switch_is_called(self):
+        sys.argv = ['pdf2dwg']
+        import pdf2dwg as P
+        self.assertEqual(os.environ.get('ORT_DISABLE_TELEMETRY'), '1')
+        try:
+            import onnxruntime
+        except ImportError:
+            self.skipTest('onnxruntime is not installed')
+        for use in (P.rapid_available, P.rapid_engine):
+            P._RAPID = None
+            with mock.patch.object(onnxruntime, 'disable_telemetry_events', create=True) as off:
+                use()
+            self.assertTrue(off.called, use.__name__)
+        with mock.patch.dict(sys.modules, {'onnxruntime': type(sys)('onnxruntime')}):
+            P.quiet_onnxruntime()                  # a build without the function: no error
 
     def test_no_network_in_process(self):
         def blocked(*args, **kwargs):

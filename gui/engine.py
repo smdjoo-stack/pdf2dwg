@@ -85,6 +85,7 @@ def child_env(**extra):
     taken out: with learning switched off in the window it must not switch it on again."""
     env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', **extra}
     env.pop(LEARN_ENV, None)
+    env.setdefault('ORT_DISABLE_TELEMETRY', '1')   # the OCR runtime sends no usage events (scripts/pdf2dwg.py sets it too)
     return env
 
 

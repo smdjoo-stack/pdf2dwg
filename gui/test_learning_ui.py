@@ -116,9 +116,10 @@ class Wiring(Base):
         notice = {'id': 'new', 'ko': '가', 'en': 'a'}
         got = engine.learning_result([
             {'learning': {'applied': [{'rule': 'r', 'before': '연관', 'after': '현관', 'box': [1, 2, 3, 4]}], 'notice': notice}},
-            {'learning': {'applied': [{'before': '=', 'after': None}], 'self_check_suggested': True}}])
+            {'learning': {'applied': [{'before': '=', 'after': None}], 'self_check_suggested': True}},
+            {'learning': {'applied': [{'rule': 'reread:word', 'before': None, 'after': '거실', 'box': [1, 2, 3, 4]}]}}])
         self.assertEqual(got, {'available': True, 'notice': notice, 'self_check': True, 'applied': [
-            {'before': '연관', 'after': '현관'}, {'before': '=', 'after': None}]})
+            {'before': '연관', 'after': '현관'}, {'before': '=', 'after': None}, {'before': None, 'after': '거실'}]})
         self.assertFalse(engine.learning_result([{'mode': 'raster'}])['available'])
 
     def test_scale_and_turn_of_vector_pages(self):
@@ -144,7 +145,15 @@ class Wiring(Base):
         codes = [re.findall(r'^      (\w+): ', table[table.index('why: {'):], re.M) for table in (ko, en)]
         self.assertEqual(codes[0], codes[1])
         self.assertEqual(set(codes[0]), {'worse_somewhere', 'contradicts_known_words', 'guard_set_missing',
+                                         'reread_not_checkable',
                                          'pack_unreadable', 'pack_unknown_version', 'pack_malformed'})
+
+    def test_ocr_runtime_events_are_off(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop('ORT_DISABLE_TELEMETRY', None)
+            self.assertEqual(engine.child_env()['ORT_DISABLE_TELEMETRY'], '1')
+        source = (GUI / 'app.py').read_text(encoding='utf-8')
+        self.assertLess(source.index("setdefault('ORT_DISABLE_TELEMETRY', '1')"), source.index('import pdf2dwg'))
 
     def test_packaged_files(self):
         spec = (GUI / 'pdf2dwg_gui.spec').read_text(encoding='utf-8')

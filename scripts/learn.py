@@ -40,6 +40,8 @@ RULE_SUPPORT_HIGH_CONF = 2         # a rule rewrites a word read at or above SNA
 NOTICE = {'id': 'new_style_no_truth',
           'ko': '이 도면을 고쳐서 다시 넣어 주시면 다음부터 더 정확해집니다.',
           'en': 'If you correct this drawing and give it back, the next conversions will be more accurate.'}
+# Second reading of places where the detector saw text but nothing was emitted (rule and basis: learn-1229 evidence/P2).
+REREAD_MIN_CONF, REREAD_FIGURE_CONF, REREAD_WORD_SUPPORT = .50, .90, 2
 GUARD_FILE = 'guard_set.json'
 DROPPED_LISTED = 300               # per page: dropped OCR words listed in a record (most confident first)
 
@@ -195,7 +197,8 @@ def load_guard_set(path=None):
     return data['cases']
 
 
-EMPTY_STATE = {'id': None, 'parent': None, 'vocab': [], 'rules': {}, 'support': {}, 'filter': None}
+EMPTY_STATE = {'id': None, 'parent': None, 'vocab': [], 'rules': {}, 'support': {}, 'filter': None,
+               'seen': {}, 'reread': None}
 
 
 class Store:
@@ -419,7 +422,8 @@ class Store:
         state = self.active()
         return {'store': str(self.root), 'active': state['id'], 'states': self.state_ids(),
                 'rules': len(state['rules']), 'vocab': len(state['vocab']),
-                'filter': bool(state.get('filter')), 'records': len(list((self.root / 'records').glob('*.json')))
+                'filter': bool(state.get('filter')), 'reread': bool(state.get('reread')),
+                'records': len(list((self.root / 'records').glob('*.json')))
                 if (self.root / 'records').is_dir() else 0,
                 'cases': len(self.cases()), 'rejected_cases': len(self.cases('rejected')),
                 'styles_seen': len(self.meta['seen_styles']), 'bytes': self.size() if self.root.exists() else 0}
@@ -544,6 +548,59 @@ def apply_state(state, words, room_names):
     return [w for i, w in enumerate(out) if i not in set(dropped)], applied, dropped
 
 
+# ---------------------------------------------------------------- re-reads (saved raw, judged by the state)
+
+def reread_style(width_px, height_px, dpi, engine):
+    return f'{size_class(width_px / dpi * 25.4, height_px / dpi * 25.4)}/{engine}'
+
+
+def reread_on(state, rereads, style, stamp, force=False):
+    """Re-reads count only when the state switched them on for this style and everything carries the stamp (engine,
+    model files, reading parameters) of the running program."""
+    rr = state.get('reread')
+    return bool(rr and rereads and stamp and rr.get('stamp') == stamp and rereads.get('stamp') == stamp and
+                (force or style in rr.get('styles', ())))
+
+
+def reread_words(state, room_names):
+    return set(room_names) | {w for w, n in (state.get('seen') or {}).items() if n >= REREAD_WORD_SUPPORT}
+
+
+def reread_text(item, words):
+    """(text to emit, why) or (None, None) for one saved re-read. words: reread_words(state)."""
+    text, conf = item['t'], item['conf'] / 100
+    if conf < REREAD_MIN_CONF:
+        return None, None
+    figure = number(text)
+    if figure:
+        return (str(figure), 'figure') if conf >= REREAD_FIGURE_CONF else (None, None)
+    if re.search(r'\d', text) or len(text) < 2:
+        return None, None
+    same = sorted(w for w in words if w.replace(' ', '') == text.replace(' ', ''))
+    if same:
+        return emit_text(same[0]), 'word'
+    near = [w for w in words if close_enough(text, w)]
+    return (emit_text(near[0]), 'near') if len(near) == 1 else (None, None)
+
+
+def reread_emitted(state, rereads, room_names):
+    """[(item index, text, why)] of the re-reads a state emits; overlapping regions give one text."""
+    words, out, boxes = reread_words(state, room_names), [], []
+    for k, item in enumerate(rereads['items']):
+        text, why = reread_text(item, words)
+        x, y, w, h = item['box']
+        if text is None or any(x < a + c and a < x + w and y < b + d and b < y + h for a, b, c, d in boxes):
+            continue
+        boxes.append(item['box'])
+        out.append((k, text, why))
+    return out
+
+
+def drawing_of(case):
+    """One drawing counts once, however often it was converted, taught or rendered."""
+    return case.get('src') or case['id']
+
+
 # ---------------------------------------------------------------- replay and scoring
 
 def emit_words(case):
@@ -580,11 +637,14 @@ def centre(word):
     return x + w / 2, y + h / 2, (w if word.get('vert') else h)
 
 
-def score(state, case, room_names):
+def score(state, case, room_names, stamp=None, force=False):
     """Errors of a state on one case: wrong (paired, text differs), false (emitted, no truth), missing."""
     words, _, _ = apply_state(state, emit_words(case), room_names)
     chosen = select(words)
     emitted = [(text, *centre(words[i])) for i, text, _ in chosen]
+    if reread_on(state, case.get('rereads'), case.get('style'), stamp, force):
+        items = case['rereads']['items']
+        emitted += [(text, *centre(items[k])) for k, text, _ in reread_emitted(state, case['rereads'], room_names)]
     truths = case['truths']
     pairs = match(emitted, truths)
     wrong = sum(emitted[i][0] != truths[j]['t'] for i, j in pairs)
@@ -601,10 +661,10 @@ def errors(s):
 
 # ---------------------------------------------------------------- building a candidate from truths
 
-def build_state(cases, room_names, source):
+def build_state(cases, room_names, source, stamp=None):
     """A candidate state from every accepted truth case. Deterministic: cases are taken sorted by id."""
     votes, correct, kinds, seen_in = {}, {}, {}, {}
-    vocab = set()
+    vocab, drawings = set(), {}
     X, y = [], []
     for case in sorted(cases, key=lambda c: c['id']):
         words = emit_words(case)
@@ -615,6 +675,7 @@ def build_state(cases, room_names, source):
         for t in truths:
             if vocab_word(t['t']):
                 vocab.add(t['t'].strip())
+                drawings.setdefault(t['t'].strip(), set()).add(drawing_of(case))
         for k, (i, text, layer) in enumerate(chosen):
             value = words[i]['t']
             if k in pairs:
@@ -651,8 +712,26 @@ def build_state(cases, room_names, source):
         rules[value] = truth
         support[value] = len(seen_in[(value, truth)])
     model = train_filter(np.array(X).reshape(-1, len(FEATURES)), y) if X else None
-    return {'vocab': sorted(vocab), 'rules': rules, 'support': support, 'filter': model, 'source': source,
-            'cases': sorted(c['id'] for c in cases)}
+    state = {'vocab': sorted(vocab), 'rules': rules, 'support': support, 'filter': model, 'source': source,
+             'seen': {w: len(d) for w, d in sorted(drawings.items())}, 'reread': None,
+             'cases': sorted(c['id'] for c in cases)}
+    state['reread'] = reread_switch(state, cases, room_names, stamp)
+    return state
+
+
+def reread_switch(state, cases, room_names, stamp):
+    """{stamp, styles}: the styles where the re-read makes no stored case worse and one better; None when there is none."""
+    bad, good = set(), set()
+    for case in cases:
+        style, trial = case.get('style'), {**state, 'reread': {'stamp': stamp, 'styles': [case.get('style')]}}
+        if not style or not reread_on(trial, case.get('rereads'), style, stamp):
+            continue
+        without, with_it = errors(score(state, case, room_names)), errors(score(trial, case, room_names, stamp))
+        if with_it > without:
+            bad.add(style)
+        elif with_it < without:
+            good.add(style)
+    return {'stamp': stamp, 'styles': sorted(good - bad)} if good - bad else None
 
 
 def corrections(case):
@@ -665,27 +744,39 @@ def corrections(case):
 
 
 def tiers(candidate):
-    """The full candidate first, then smaller ones: without the filter, then rules only."""
+    """The full candidate first, then smaller ones: without the filter, without the re-read, then rules only."""
     yield 'full', candidate
     if candidate.get('filter'):
         yield 'no-filter', {**candidate, 'filter': None}
+    if candidate.get('reread'):
+        yield 'no-reread', {**candidate, 'reread': None}
+        if candidate.get('filter'):
+            yield 'no-reread-no-filter', {**candidate, 'reread': None, 'filter': None}
     if candidate.get('vocab'):
-        yield 'rules-only', {**candidate, 'filter': None, 'vocab': []}
+        yield 'rules-only', {**candidate, 'filter': None, 'vocab': [], 'reread': None}
 
 
-def guard(candidate, active, cases, guard_cases, trigger_ids, room_names, need_fix=True):
+def guard(candidate, active, cases, guard_cases, trigger_ids, room_names, need_fix=True, stamp=None):
     """Candidate passes when it is not worse than the active state on every stored case and every guard-set case,
-    and (need_fix) fixes at least one error of the triggering case(s)."""
+    and (need_fix) fixes at least one error of the triggering case(s). Guard drawings are judged with the re-read forced
+    on. Cases whose re-reads are missing or carry another stamp are counted (reread_skipped) and prove nothing about it;
+    a candidate with the re-read needs at least one usable guard drawing."""
     worse, fixed, rows = [], 0, []
+    usable = {g: sum(bool(stamp and (c.get('rereads') or {}).get('stamp') == stamp) for c in items)
+              for g, items in (('stored', cases), ('guard', guard_cases))}
     for group, items in (('stored', cases), ('guard', guard_cases)):
         for case in items:
-            a, c = errors(score(active, case, room_names)), errors(score(candidate, case, room_names))
+            force = group == 'guard'
+            a, c = (errors(score(state, case, room_names, stamp, force)) for state in (active, candidate))
             rows.append({'case': case['id'], 'group': group, 'active': a, 'candidate': c})
             if c > a:
                 worse.append(case['id'])
             if case['id'] in trigger_ids:
                 fixed += max(0, a - c)
-    return {'ok': not worse and (fixed >= 1 or not need_fix), 'worse': worse, 'fixed': fixed, 'cases': len(rows),
+    unproven = bool(candidate.get('reread')) and not usable['guard']
+    return {'ok': not worse and not unproven and (fixed >= 1 or not need_fix), 'worse': worse, 'fixed': fixed,
+            'cases': len(rows), 'reread_usable': sum(usable.values()),
+            'reread_skipped': len(rows) - sum(usable.values()), 'reread_guard': usable['guard'],
             'errors_active': sum(r['active'] for r in rows), 'errors_candidate': sum(r['candidate'] for r in rows)}
 
 
@@ -705,7 +796,15 @@ def coded(result, rules_before, rules_after=None):
     return out
 
 
-def learn(store, new_cases, room_names, source, guard_cases=None):
+def reread_summary(before, after, verdict):
+    """The re-read part of a result: on, styles it is on for, styles this action added, cases that could and could not
+    be used to judge it."""
+    old, new = (set((s.get('reread') or {}).get('styles', ())) for s in (before, after))
+    return {'on': bool(new), 'styles': len(new), 'added': len(new - old),
+            'usable': verdict.get('reread_usable', 0), 'skipped': verdict.get('reread_skipped', 0)}
+
+
+def learn(store, new_cases, room_names, source, guard_cases=None, stamp=None):
     """Store the new truth case(s), build a candidate from all accepted cases and run the guard. A passing tier
     becomes the active state; otherwise the new cases are kept as rejected and the reason is logged."""
     start = time.perf_counter()
@@ -738,15 +837,20 @@ def learn(store, new_cases, room_names, source, guard_cases=None):
                       'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}, before)
     pool = [c for c in old if c['id'] not in new_ids] + [{**c, 'status': 'pending'} for c in new_cases]
     active = store.active()
-    candidate = build_state(pool, room_names, source)
+    candidate = build_state(pool, room_names, source, stamp)
     result = None
     for tier, cand in tiers(candidate):
-        verdict = guard(cand, active, pool, guard_cases, new_ids, room_names)
+        verdict = guard(cand, active, pool, guard_cases, new_ids, room_names, stamp=stamp)
         if verdict['ok']:
             result = (tier, cand, verdict)
             break
     if result is None:
-        first = guard(candidate, active, pool, guard_cases, new_ids, room_names)
+        first = guard(candidate, active, pool, guard_cases, new_ids, room_names, stamp=stamp)
+        unproven = bool(candidate.get('reread')) and not first['ok'] and not first['reread_guard']
+        if first['worse'] and candidate.get('reread'):
+            # a second reading that would do harm stays off; it is no reason to refuse the person's correction
+            plain = guard({**candidate, 'reread': None}, active, pool, guard_cases, new_ids, room_names, stamp=stamp)
+            first = first if plain['worse'] else plain
         if not first['worse']:
             # Not worse anywhere but nothing to fix yet (the errors were missed texts): the truth is kept for later
             # learning (vocabulary, filter labels); the active state does not change.
@@ -754,22 +858,26 @@ def learn(store, new_cases, room_names, source, guard_cases=None):
                 store.set_case_status(cid, 'accepted')
             store.log('kept', source=source, reason='fixes none of the errors that triggered it',
                       cases=sorted(new_ids))
-            return coded({'verdict': 'kept', 'reason_code': 'fixes_nothing_yet',
-                          'reason': 'fixes none of the errors that triggered it; truth kept', 'guard': first,
-                          'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}, before)
+            return coded({'verdict': 'kept', 'reason_code': 'reread_not_checkable' if unproven else 'fixes_nothing_yet',
+                          'reason': 'no guard drawing was read again by this version of the program; truth kept' if unproven
+                          else 'fixes none of the errors that triggered it; truth kept', 'guard': first,
+                          'reread': reread_summary(active, active, first), 'state': store.meta['active'],
+                          'seconds': round(time.perf_counter() - start, 3)}, before)
         for cid in sorted(new_ids):
             store.set_case_status(cid, 'rejected')
         reason = f'worse on {len(first["worse"])} case(s): {", ".join(first["worse"][:5])}'
         store.log('rejected', source=source, reason=reason, cases=sorted(new_ids))
         return coded({'verdict': 'rejected', 'reason_code': 'worse_somewhere', 'reason': reason, 'guard': first,
-                      'state': store.meta['active'], 'seconds': round(time.perf_counter() - start, 3)}, before)
+                      'reread': reread_summary(active, active, first), 'state': store.meta['active'],
+                      'seconds': round(time.perf_counter() - start, 3)}, before)
     tier, cand, verdict = result
     for cid in sorted(new_ids):
         store.set_case_status(cid, 'accepted')
     sid = store.activate(cand, {**verdict, 'tier': tier})
     return coded({'verdict': 'accepted', 'reason_code': 'fixes_errors',
                   'reason': f'fixes {verdict["fixed"]} error(s) and is worse nowhere', 'state': sid, 'tier': tier,
-                  'guard': verdict, 'rules': len(cand['rules']), 'vocab': len(cand['vocab']),
+                  'guard': verdict, 'reread': reread_summary(active, cand, verdict),
+                  'rules': len(cand['rules']), 'vocab': len(cand['vocab']),
                   'filter': bool(cand.get('filter')), 'seconds': round(time.perf_counter() - start, 3)},
                  before, dict(cand['rules']))
 
@@ -784,7 +892,7 @@ def export_pack(store, path):
     return pack
 
 
-def import_pack(store, path, room_names, guard_cases=None):
+def import_pack(store, path, room_names, guard_cases=None, stamp=None):
     """Merge a pack into the active state; the result goes through the same guard (stored cases + guard set) and
     must fix at least one error there."""
     before = dict(store.active()['rules'])
@@ -822,12 +930,13 @@ def import_pack(store, path, room_names, guard_cases=None):
     active = store.active()
     candidate = {'vocab': sorted(set(active['vocab']) | set(vocab)), 'rules': {**rules, **active['rules']},
                  'support': dict(active.get('support') or {}),
+                 'seen': dict(active.get('seen') or {}), 'reread': active.get('reread'),
                  'filter': active.get('filter') or model, 'source': 'pack', 'cases': active.get('cases', [])}
     cases = store.cases('accepted')
     every = {c['id'] for c in cases} | {c['id'] for c in guard_cases}
     for tier, cand in tiers(candidate):
         # a pack has no errors of its own that triggered it: not worse anywhere is enough (GO2 A2.3)
-        verdict = guard(cand, active, cases, guard_cases, every, room_names, need_fix=False)
+        verdict = guard(cand, active, cases, guard_cases, every, room_names, need_fix=False, stamp=stamp)
         if verdict['ok']:
             sid = store.activate(cand, {**verdict, 'tier': tier})
             fixed = verdict['fixed']
@@ -835,7 +944,7 @@ def import_pack(store, path, room_names, guard_cases=None):
                           'reason': f'fixes {fixed} error(s) and is worse nowhere' if fixed else
                           'worse nowhere; fixes no error seen on this computer yet', 'state': sid,
                           'tier': tier, 'guard': verdict}, before, dict(cand['rules']))
-    first = guard(candidate, active, cases, guard_cases, every, room_names)
+    first = guard(candidate, active, cases, guard_cases, every, room_names, stamp=stamp)
     reason = f'worse on {len(first["worse"])} case(s)'
     store.log('rejected', source='pack', reason=reason)
     return coded({'verdict': 'rejected', 'reason_code': 'worse_somewhere', 'reason': reason, 'guard': first}, before)
@@ -886,7 +995,7 @@ class Session:
         self.rid = self.guid.strip('{}').replace('-', '').lower()
         self.pages, self.page = [], None
         self.styles = {}
-        self.seconds = 0.
+        self.seconds = self.reread_seconds = 0.
 
     # -- OCR hook (pdf2dwg.read_labels)
     def ocr(self, kept, engines, dropped, prob):
@@ -935,12 +1044,13 @@ class Session:
                 'text_mm': bucket(heights[len(heights) // 2] / dpi * 25.4, (1.5, 2, 2.5, 3, 4, 5)),
                 'hangul': bucket(hangul, (.01, .25, .5, .75))}
         page['fp'] = style_fingerprint(info)
+        page['style'] = reread_style(w_img, h_img, dpi, engine)
         new, applied, _ = apply_state(self.state, dicts, self.room_names)
         page['applied'] = applied
         out_words = []
         changed = {a['index']: a for a in applied}
         removed = {a['index'] for a in applied if a['kind'] == 'filter'}
-        self.emit_index = {}
+        self.emit_index, self.reread_index = {}, {}
         for i, w in enumerate(words):
             if i in removed:
                 dicts[i]['drop'] = 'filter'
@@ -952,16 +1062,40 @@ class Session:
         self.seconds += time.perf_counter() - start
         return out_words
 
+    def reread(self, read, stamp):
+        """Words to add from the second reading. read(taken boxes) gives the raw reads of the free text places, or None
+        when it cannot run. The raw reads are recorded; what is emitted is the state's decision."""
+        page = self.page
+        on = reread_on(self.state, {'stamp': stamp}, page['style'], stamp)
+        if stamp is None or (self.readonly and not on):
+            return []
+        items = read([page['words'][i]['box'] for i, _, _ in select(page['words'])])
+        if items is None:
+            return []
+        page['rereads'] = {'stamp': stamp, 'items': items}
+        out = []
+        for k, text, why in reread_emitted(self.state, page['rereads'], self.room_names) if on else ():
+            word = self.word_cls(text, tuple(items[k]['box']), items[k]['conf'], False)
+            self.reread_index[id(word)] = k
+            page['applied'].append({'rule': f'reread:{why}', 'kind': 'reread', 'before': None, 'after': text,
+                                    'reread': k, 'box': items[k]['box']})
+            out.append(word)
+        return out
+
     def dropped(self, word, reason):
         i = self.emit_index.get(id(word))
         if i is not None:
             self.page['words'][i]['drop'] = reason
+        k = self.reread_index.get(id(word))
+        if k is not None:      # not drawn after all: not listed as a learned change
+            self.page['applied'] = [a for a in self.page['applied'] if a.get('reread') != k]
 
     def emitted(self, word, text, layer, insert, height):
-        i = self.emit_index.get(id(word))
-        if i is not None:
-            self.page['words'][i]['emit'] = {'text': text, 'layer': layer, 'x': round(insert[0], 4),
-                                             'y': round(insert[1], 4), 'h': round(height, 4)}
+        i, k = self.emit_index.get(id(word)), self.reread_index.get(id(word))
+        if i is not None or k is not None:
+            target = self.page['words'][i] if i is not None else self.page['rereads']['items'][k]
+            target['emit'] = {'text': text, 'layer': layer, 'x': round(insert[0], 4), 'y': round(insert[1], 4),
+                              'h': round(height, 4)}
 
     def vector(self, page_data):
         self.page['fp'] = vector_fingerprint(page_data)
@@ -1021,7 +1155,7 @@ def ours(record):
     """Our emitted texts of a record: (page index, word index, text, x, y, h) in model units."""
     out = []
     for p, page in enumerate(record['pages']):
-        for i, w in enumerate(page.get('words') or []):
+        for i, w in enumerate((page.get('words') or []) + (page.get('rereads') or {}).get('items', [])):
             if w.get('emit'):
                 e = w['emit']
                 out.append((p, i, e['text'], e['x'], e['y'], e['h']))
@@ -1061,13 +1195,14 @@ def teach_cases(record, texts):
     for page in pages:
         sx, sy, xo = page['sx'], page['sy'], page['x_offset']
         w_img, h_img = page['img']
-        mine = [(i, w['emit']) for i, w in enumerate(page['words']) if w.get('emit')]
+        written = page['words'] + (page.get('rereads') or {}).get('items', [])
+        mine = [(i, w['emit']) for i, w in enumerate(written) if w.get('emit')]
         theirs = []
         for text, x, y, h in texts:
             px, py = (x - xo) / sx, h_img - y / sy
             if -0.02 * w_img <= px <= 1.02 * w_img and -0.02 * h_img <= py <= 1.02 * h_img:
                 theirs.append({'t': text, 'x': px, 'y': py, 'h': max(h / sy / .84, 1.)})
-        emitted = [(e['text'], *centre(page['words'][i])) for i, e in mine]
+        emitted = [(e['text'], *centre(written[i])) for i, e in mine]
         pairs = dict(match(emitted, theirs))
         for k, (i, e) in enumerate(mine):
             if k not in pairs:
@@ -1078,12 +1213,13 @@ def teach_cases(record, texts):
                 summary['unchanged'] += 1
         summary['added'] += len(theirs) - len(pairs)
         cases.append({'id': f'teach-{record["rid"]}-p{page["page"]}', 'source': 'teach', 'rid': record['rid'],
-                      'page': page['page'], 'fp': page.get('fp'), 'img': page['img'],
+                      'page': page['page'], 'fp': page.get('fp'), 'img': page['img'], 'style': page.get('style'),
+                      'src': f'{record["source_sha256"][:12]}-p{page["page"]}', 'rereads': page.get('rereads'),
                       'words': page['words'] + page.get('words_dropped', []), 'truths': theirs})
     return cases, summary
 
 
-def teach(store, dxf_path, room_names, guard_cases=None):
+def teach(store, dxf_path, room_names, guard_cases=None, stamp=None):
     import ezdxf
     start = time.perf_counter()
     doc = ezdxf.readfile(str(dxf_path))
@@ -1102,7 +1238,7 @@ def teach(store, dxf_path, room_names, guard_cases=None):
         return coded({'verdict': 'unmatched', 'reason_code': 'no_scanned_text', 'edits': edits,
                       'message': 'The matched conversion has no scanned page with OCR text.',
                       'message_ko': '이 변환에는 글자 인식을 한 스캔 페이지가 없습니다.'}, before)
-    result = learn(store, cases, room_names, f'teach:{record["rid"]}', guard_cases)
+    result = learn(store, cases, room_names, f'teach:{record["rid"]}', guard_cases, stamp)
     for case in cases:
         if case.get('fp'):
             store.mark_style(case['fp'], taught=True)
