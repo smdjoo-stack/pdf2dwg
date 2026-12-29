@@ -1155,16 +1155,26 @@ def rapid_available():
     if not all((RAPID_MODEL_DIR / name).is_file() for name in RAPID_MODELS):
         return False
     try:
-        import rapidocr, onnxruntime  # noqa: F401
+        quiet_onnxruntime()
+        import rapidocr  # noqa: F401
         return True
     except ImportError:
         return False
+
+
+def quiet_onnxruntime():
+    """Imports onnxruntime with its usage events off: the variable at the top of this file works from the import on, this
+    call is the library's own switch (absent from builds without telemetry)."""
+    import onnxruntime
+    if hasattr(onnxruntime,'disable_telemetry_events'):
+        onnxruntime.disable_telemetry_events()
 
 
 def rapid_engine():
     """RapidOCR (Apache-2.0) with the PaddleOCR PP-OCRv5 Korean recogniser, run by onnxruntime (MIT)."""
     global _RAPID
     if _RAPID is None:
+        quiet_onnxruntime()
         from rapidocr import RapidOCR, LangRec, OCRVersion, ModelType
         params={'Global.log_level':'error','Rec.lang_type':LangRec.KOREAN,'Rec.ocr_version':OCRVersion.PPOCRV5,
                 'Rec.model_type':ModelType.MOBILE}

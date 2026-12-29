@@ -224,6 +224,22 @@ class E2E(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual([str(p) for p in home.rglob('*onnxruntime*')], [])
 
+    def test_ocr_runtime_switch_is_called(self):
+        sys.argv = ['pdf2dwg']
+        import pdf2dwg as P
+        self.assertEqual(os.environ.get('ORT_DISABLE_TELEMETRY'), '1')
+        try:
+            import onnxruntime
+        except ImportError:
+            self.skipTest('onnxruntime is not installed')
+        for use in (P.rapid_available, P.rapid_engine):
+            P._RAPID = None
+            with mock.patch.object(onnxruntime, 'disable_telemetry_events', create=True) as off:
+                use()
+            self.assertTrue(off.called, use.__name__)
+        with mock.patch.dict(sys.modules, {'onnxruntime': type(sys)('onnxruntime')}):
+            P.quiet_onnxruntime()                  # a build without the function: no error
+
     def test_no_network_in_process(self):
         def blocked(*args, **kwargs):
             raise OSError('network use attempted')

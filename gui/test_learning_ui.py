@@ -136,6 +136,13 @@ class Wiring(Base):
         self.assertEqual(set(codes[0]), {'worse_somewhere', 'contradicts_known_words', 'guard_set_missing',
                                          'pack_unreadable', 'pack_unknown_version', 'pack_malformed'})
 
+    def test_ocr_runtime_events_are_off(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop('ORT_DISABLE_TELEMETRY', None)
+            self.assertEqual(engine.child_env()['ORT_DISABLE_TELEMETRY'], '1')
+        source = (GUI / 'app.py').read_text(encoding='utf-8')
+        self.assertLess(source.index("setdefault('ORT_DISABLE_TELEMETRY', '1')"), source.index('import pdf2dwg'))
+
     def test_packaged_files(self):
         spec = (GUI / 'pdf2dwg_gui.spec').read_text(encoding='utf-8')
         self.assertIn("ROOT / 'scripts' / 'learn.py'", spec)
