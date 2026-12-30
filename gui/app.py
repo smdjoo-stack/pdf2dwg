@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 
 os.environ.setdefault('ORT_DISABLE_TELEMETRY', '1')   # the OCR runtime sends no usage events; set before any import of it
 
@@ -264,7 +265,25 @@ class Api:
             webbrowser.open(URLS[key])
 
 
+PAGE_LOAD_NOTE_S = 180
+
+
+def wait_for_page(window):
+    """Wait until the page has loaded, however long a slow PC takes; the seconds it took, or None when the window was
+    closed first. pywebview's own wait raises 'Main window failed to start' after 20 s (seen on the Windows CI runner,
+    run 52644827316), and drag and drop was then never connected."""
+    start, noted = time.monotonic(), False
+    while not window.events.loaded.wait(1):
+        if window.events.closed.is_set():       # this thread would keep the closed app running
+            return None
+        if not noted and time.monotonic() - start >= PAGE_LOAD_NOTE_S:
+            noted = True
+            print(f'the page has not loaded after {PAGE_LOAD_NOTE_S} s; still waiting', file=sys.stderr, flush=True)
+    return time.monotonic() - start
+
+
 def bind(window, api):
+    """Started by webview.start() in a thread of its own, so waiting here never blocks the window."""
     # a public attribute would make pywebview walk the window and, on Windows, its .NET form before the page counts
     # as loaded: thousands of errors, then 'Main window failed to start' after 20 s
     api._window = window
@@ -277,17 +296,18 @@ def bind(window, api):
                 api._js('setFile', full)
                 return
 
+    load_s = wait_for_page(window)
+    if load_s is None:
+        return
     window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
     if os.environ.get('PDF2DWG_GUI_SELFTEST'):
-        selftest(window, api, os.environ['PDF2DWG_GUI_SELFTEST'])
+        selftest(window, api, os.environ['PDF2DWG_GUI_SELFTEST'], load_s)
 
 
-def selftest(window, api, spec):
+def selftest(window, api, spec, load_s):
     """PDF2DWG_GUI_SELFTEST='<file>|<out dir>|<pause seconds>': load the file, convert, then close. Used by the
     fresh-user test and for README screenshots (the pause leaves time to capture each state); the window is driven
     only through the same JavaScript functions the buttons call."""
-    import threading
-    import time
     pdf, out_dir, pause = (spec.split('|') + ['', ''])[:3]
     utf8_streams()          # the result lines name a Korean path; a redirected stdout on Windows is not UTF-8
     pause = float(pause or 0)
@@ -304,7 +324,7 @@ def selftest(window, api, spec):
                 break
         time.sleep(1.0 + pause)
         result = window.evaluate_js('JSON.stringify(last)')
-        print('SELFTEST_RESULT ' + str(result), flush=True)
+        print(f'SELFTEST_RESULT {result} page_load_s={load_s:.1f}', flush=True)
         shown = window.evaluate_js("JSON.stringify(document.getElementById('result').innerText)")
         print('SELFTEST_SHOWN ' + str(shown), flush=True)       # the text the user sees in the result box
         window.destroy()
