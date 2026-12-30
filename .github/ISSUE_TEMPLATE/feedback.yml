@@ -1,0 +1,75 @@
+name: 의견 보내기 / Feedback
+description: 써 보신 느낌을 알려 주세요. 잘된 점도 안 된 점도 좋습니다. / Tell us how it went, good or bad.
+title: "[의견] "
+labels: ["feedback"]
+assignees: ["smdjoo-stack"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        써 주셔서 고맙습니다. 아는 것만 적으셔도 됩니다. **이 글은 누구나 볼 수 있습니다.** 회사·고객의 비공개 도면이나 개인정보는 올리지 마세요.
+
+        Thank you for trying it. Fill in what you can. **This post is public.** Please do not attach confidential drawings or personal information.
+  - type: dropdown
+    id: computer
+    attributes:
+      label: 어떤 컴퓨터에서 쓰셨나요? / Which computer?
+      options:
+        - Windows 11
+        - Windows 10
+        - Mac
+        - 그 밖 / Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 프로그램 버전 / App version
+      description: 받은 릴리스의 번호입니다. / The number of the release you downloaded.
+      value: v1.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: input_kind
+    attributes:
+      label: 무엇을 변환하셨나요? / What did you convert?
+      options:
+        - CAD에서 내보낸 PDF(벡터) / PDF exported from CAD (vector)
+        - 스캔한 PDF / Scanned PDF
+        - 그림 파일(PNG·JPG·TIFF) / Image (PNG, JPG, TIFF)
+        - 잘 모르겠음 / Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: rating
+    attributes:
+      label: 얼마나 잘 되었나요? / How well did it work?
+      options:
+        - 5 - 아주 잘됨 / Very well
+        - 4 - 잘됨 / Well
+        - 3 - 보통 / So-so
+        - 2 - 별로 / Poorly
+        - 1 - 못 씀 / Not usable
+    validations:
+      required: true
+  - type: textarea
+    id: worked
+    attributes:
+      label: 잘된 점 / What worked
+  - type: textarea
+    id: wrong
+    attributes:
+      label: 안 된 점 / What went wrong
+      description: 화면에 나온 안내나 오류 글이 있으면 그대로 적어 주세요. / If the app showed a message, please copy it here.
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 화면 사진 (선택) / Screenshot (optional)
+      description: 비공개 도면이 보이지 않는 사진만 끌어다 놓으세요. / Drop one here only if no confidential drawing is visible.
+  - type: checkboxes
+    id: private
+    attributes:
+      label: 확인 / Please confirm
+      options:
+        - label: 회사·고객의 비공개 도면이나 개인정보를 올리지 않았습니다 / I did not attach confidential drawings or personal information
+          required: true

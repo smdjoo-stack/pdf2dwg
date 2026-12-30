@@ -37,6 +37,10 @@
 - **파일이 밖으로 나가나요?** 아니요. 모든 변환은 내 컴퓨터 안에서만 합니다.
 - **고급 설정**(접혀 있음): 축척, 레이어 나누기(PDF 레이어·색깔별 / 한 레이어), 저장 위치, 만들 파일(DWG+DXF / DXF만). 보통은 그대로 두면 됩니다. 화면 오른쪽 위에서 한국어/English를 바꿀 수 있습니다.
 
+### 의견 보내기
+
+써 보신 느낌을 알려 주세요: **[의견 보내기](https://github.com/smdjoo-stack/pdf2dwg/issues/new?template=feedback.yml)**. 잘된 점도, 안 된 점도 좋습니다. 무료 GitHub 계정이 필요합니다. 올린 글은 누구나 볼 수 있으니 **회사·고객의 비공개 도면이나 개인정보는 올리지 마세요.**
+
 ### 1.1 판에서 좋아진 점 (같은 시험 도면 18개로 측정, 나빠진 항목 없음)
 
 - **벡터 PDF:** PDF의 레이어(또는 색)대로 레이어를 나누고, 원·호를 진짜 CIRCLE·ARC로, 이어진 선을 하나의 폴리라인으로 만듭니다. 선 굵기와 색도 옮깁니다.
@@ -395,6 +399,10 @@ MIT 라이선스입니다(`LICENSE`). 기본 설치에는 AGPL 패키지가 없�
 - **Is the result perfect?** No. A scan becomes a traced draft: check room names and dimensions. A vector PDF (exported from CAD) keeps its lines, circles, arcs and layers almost unchanged.
 - **Do my files leave the computer?** No. Everything runs locally.
 - **Advanced settings** (folded): scale, layers (by PDF layer/colour or one layer), output folder, files to make (DWG+DXF or DXF only). Usually leave them as they are. Switch 한국어/English at the top right.
+
+### Feedback
+
+Tell us how it went, good or bad: **[send feedback](https://github.com/smdjoo-stack/pdf2dwg/issues/new?template=feedback.yml)**. You need a free GitHub account. Posts are public, so **please do not attach confidential drawings or personal information.**
 
 ### What improved in 1.1 (measured on the same 18 test drawings; no metric got worse)
 
