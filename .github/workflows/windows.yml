@@ -153,6 +153,17 @@ jobs:
           & "$x\pdf2dwg-windows-ci\pdf2dwg.bat" "$x\pdf2dwg-windows-ci\demo\plan.pdf" --out-dir (Join-Path $out 'zip-demo')
           if ($LASTEXITCODE -ne 0) { throw "zip demo convert exit $LASTEXITCODE" }
 
+      - name: Learning tests (unit tests; end to end with the real converter, teaching and the bundled guard set)
+        shell: pwsh
+        run: |
+          $py = Join-Path $env:LOCALAPPDATA 'pdf2dwg\venv\Scripts\python.exe'
+          & $py -X utf8 scripts\test_learn.py
+          $unit = $LASTEXITCODE
+          & $py -X utf8 scripts\test_learn_e2e.py
+          $e2e = $LASTEXITCODE
+          "test_learn exit $unit, test_learn_e2e exit $e2e"
+          if ($unit -ne 0 -or $e2e -ne 0) { throw 'learning tests failed' }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
