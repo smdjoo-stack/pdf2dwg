@@ -219,6 +219,37 @@ def install_hint(tool):
     return ''
 
 
+# Older releases can run for minutes on some scans until the converter stops them; measured with 5.5.3 against 5.5.6.
+TESSERACT_MIN = (5, 5, 6)
+
+
+def tesseract_version_line(exe):
+    """First line of 'tesseract --version', or 'unknown: <reason>' when it cannot be run; None when it says nothing."""
+    try:
+        done = subprocess.run([exe, '--version'], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f'unknown: {exc}'[:200]
+    text = (done.stdout or done.stderr).decode('utf-8', 'replace').strip()
+    return text.splitlines()[0].strip() if text else None
+
+
+def tesseract_version(line):
+    """(5, 5, 3) from 'tesseract 5.5.3' or 'tesseract v5.5.0.20241111'; None when there is no version in it."""
+    m = re.match(r'tesseract(?:\.exe)?\s+v?(\d+)\.(\d+)(?:\.(\d+))?', line or '', re.I)
+    return tuple(int(n or 0) for n in m.groups()) if m else None
+
+
+def tesseract_warning(version):
+    """What --check says about a Tesseract that is too old, else None. An unknown version is not called old."""
+    if version is None or version >= TESSERACT_MIN:
+        return None
+    fix = {'nt': 'run install.bat again', 'darwin': 'brew upgrade tesseract'}.get(
+        'nt' if os.name == 'nt' else sys.platform, 'install a newer Tesseract')
+    have, want = ('.'.join(map(str, v)) for v in (version, TESSERACT_MIN))
+    return (f'Tesseract {have} is older than {want}: some scans can time out and then are not converted. '
+            f'To fix it: {fix}')
+
+
 def check_report(tools=None):
     """Print what is present and what is missing. Returns True when OCR and a DWG writer are both available."""
     tools = tools or find_tools()
@@ -232,7 +263,13 @@ def check_report(tools=None):
     rapid = all((RAPID_MODEL_DIR / name).is_file() for name in RAPID_MODELS)
     print(f"  [{'OK' if rapid else 'OPTIONAL'}] RapidOCR Korean models: "
           f"{RAPID_MODEL_DIR if rapid else 'not installed (Python 3.11+ on Windows or Apple-silicon Mac); Tesseract is used'}")
-    line('Tesseract OCR', tools['tesseract'], 'install: ' + install_hint('tesseract') + ' (or convert with --no-ocr)')
+    version = tesseract_version(tesseract_version_line(tools['tesseract'])) if tools['tesseract'] else None
+    shown = '.'.join(map(str, version)) if version else 'version unknown'
+    line('Tesseract OCR', tools['tesseract'] and f"{tools['tesseract']} ({shown})",
+         'install: ' + install_hint('tesseract') + ' (or convert with --no-ocr)')
+    warning = tesseract_warning(version)
+    if warning:
+        print(f'  [WARNING] {warning}')
     writers = [f'{name}={tools[name]}' for name in ('autocad', 'oda') if tools[name]]
     if tools['dxf2dwg'] and tools['dwg2dxf']:
         writers.append(f"libredwg={tools['dxf2dwg']}")
@@ -2227,14 +2264,7 @@ def environment_facts(tessdata, langs, engines):
         pdfium = str(pypdfium2.PDFIUM_INFO)
     except (ImportError, AttributeError):
         pdfium = None
-    version = None
-    if TESSERACT:
-        try:
-            done = subprocess.run([TESSERACT, '--version'], capture_output=True, timeout=60)
-            text = (done.stdout or done.stderr).decode('utf-8', 'replace').strip()
-            version = text.splitlines()[0].strip() if text else None
-        except (OSError, subprocess.SubprocessError) as exc:
-            version = f'unknown: {exc}'[:200]
+    version = tesseract_version_line(TESSERACT) if TESSERACT else None
     models = {}
     for lang in langs:
         model = Path(tessdata)/f'{lang}.traineddata' if tessdata else None

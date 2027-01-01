@@ -13,9 +13,9 @@ The user is usually not a programmer: answer in their language, run the commands
 
 **Mac**
 1. Python 3.12-3.14, or `uv`. Apple's own `python3` is 3.9: too old alone, fine when `uv` is installed. Otherwise `brew install python` or python.org.
-2. Tesseract (reads text in scans): `brew install tesseract`. **`tesseract --version` must say 5.5.6 or newer, otherwise `brew upgrade tesseract`.** With 5.5.3 some scans fail after minutes ("timed out after 180 seconds"), and `--check` does not notice the old version.
+2. Tesseract (reads text in scans): `brew install tesseract`. **`tesseract --version` must say 5.5.6 or newer, otherwise `brew upgrade tesseract`.** With 5.5.3 some scans fail after minutes ("timed out after 180 seconds"). `--check` prints a `[WARNING]` for an older version, but still exits 0.
 3. A DWG writer, or only DXF is made: ODA File Converter (free, the user accepts its terms; it may appear for a moment while converting) or `brew install libredwg` (no window).
-4. `python3 scripts/pdf2dwg.py --setup`, then `python3 scripts/pdf2dwg.py --check` (must exit 0).
+4. `python3 scripts/pdf2dwg.py --setup`, then `python3 scripts/pdf2dwg.py --check` (must exit 0, without a `[WARNING]`).
 5. `./open-window.command --prepare` downloads the window parts.
 
 **Windows** (the setup is tested on GitHub's Windows machines; steps 4 and 5 and a real PC are not tested yet)
@@ -57,6 +57,7 @@ Fix the result file itself only when the user asks for that; save it under a new
 
 ```sh
 "$PY" scripts/test_room_names.py
+"$PY" scripts/test_tesseract_version.py
 "$PY" scripts/test_learn.py
 "$PY" scripts/test_vector_fix.py
 "$PY" scripts/test_learn_e2e.py        # the long one: about 10 minutes; the others take seconds
